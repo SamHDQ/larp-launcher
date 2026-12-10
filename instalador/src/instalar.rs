@@ -13,7 +13,7 @@ use crate::versions;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CLAVE: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LarpLauncher";
-pub const VERSION: &str = "0.8.0";
+pub const VERSION: &str = "0.8.1";
 
 /// Los archivos que lleva dentro el instalador (`crear-instalador.ps1` los pone en payload\).
 pub const LAUNCHER: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/LarpLauncher.exe"));

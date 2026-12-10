@@ -99,7 +99,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.0";
+pub const LAUNCHER_VERSION: &str = "v0.8.1";
 
 pub struct App {
     root: PathBuf,
@@ -109,6 +109,13 @@ pub struct App {
     active_hash: Option<String>,
     messages: Vec<(bool, String)>,
     child: Option<Child>,
+    /// Cuándo se abrió la consola, si se ha visto larp.exe desde entonces y cuántas comprobaciones
+    /// seguidas lleva sin él: la consola acaba en `pause`, así que sigue viva con el juego cerrado.
+    child_desde: Instant,
+    larp_visto: bool,
+    sin_larp: u32,
+    /// Primer clic en «Detener»: el segundo, antes de que pase el plazo, lo cierra.
+    detener_desde: Option<Instant>,
     running: bool,
     last_check: Instant,
     new_name: String,
@@ -174,6 +181,10 @@ impl App {
             active_hash: None,
             messages: Vec::new(),
             child: None,
+            child_desde: Instant::now(),
+            larp_visto: false,
+            sin_larp: 0,
+            detener_desde: None,
             running: play::larp_running(),
             last_check: Instant::now(),
             new_name: String::new(),
@@ -332,8 +343,21 @@ impl App {
                 self.child = None;
             }
         }
+        let larp = play::larp_running();
+        if larp {
+            self.larp_visto = true;
+            self.sin_larp = 0;
+        } else {
+            self.sin_larp += 1;
+        }
+        // Consola esperando una tecla tras cerrar el juego (unos 6 s sin larp.exe: entre preparar y
+        // jugar launch.ps1 lo reabre enseguida), o que nunca llegó a abrirlo: ya no es el juego.
+        let suelta = if self.larp_visto { self.sin_larp >= 3 } else { self.child_desde.elapsed() > Duration::from_secs(180) };
+        if !larp && suelta {
+            self.child = None;
+        }
         let was = self.running;
-        self.running = self.child.is_some() || play::larp_running();
+        self.running = self.child.is_some() || larp;
         if was && !self.running {
             self.say(true, "La partida terminó. Su resumen está en Diagnóstico.");
             self.sessions = None;
@@ -457,7 +481,10 @@ impl App {
             });
             ui.add_space(6.0);
             if self.running {
-                theme::chip(ui, "● Juego abierto", GOOD);
+                ui.horizontal(|ui| {
+                    theme::chip(ui, "● Juego abierto", GOOD);
+                    self.boton_detener(ui, 22.0, true);
+                });
             } else {
                 theme::chip(ui, "○ Juego cerrado", MUTED);
             }
@@ -512,11 +539,17 @@ impl App {
             ui.add_space(18.0);
             let label = if self.running { "Juego abierto" } else { "▶   JUGAR" };
             let button = theme::primary(label, 24.0).min_size(egui::vec2(280.0, 60.0));
-            if ui.add_enabled(!self.running, button).clicked() {
+            let mut jugar = false;
+            ui.horizontal(|ui| {
+                jugar = ui.add_enabled(!self.running, button).clicked();
+                if self.running {
+                    self.boton_detener(ui, 60.0, false);
+                }
+            });
+            if jugar {
                 match play::start(&self.root, self.config.consola) {
                     Ok(child) => {
-                        self.child = Some(child);
-                        self.running = true;
+                        self.poner_child(child);
                         self.say(true, format!("Arrancando como {}. Los mensajes salen en la consola.", self.config.consola.nombre()));
                     }
                     Err(e) => self.say(false, format!("No se pudo arrancar: {e}")),
@@ -1095,6 +1128,13 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.1",
+                &[
+                    "Ya no dice «Juego abierto» cuando el juego se cerró pero su consola sigue esperando una tecla.",
+                    "Botón «⏹ Detener» (con segundo clic para confirmar) para cerrar el juego y su consola a la fuerza.",
+                ],
+            ),
+            (
                 "v0.8.0",
                 &[
                     "Ajustes generales (botón ⚙ abajo del menú): actualizaciones del launcher y almacenamiento.",
@@ -1459,11 +1499,52 @@ impl App {
         });
     }
 
+    fn poner_child(&mut self, child: Child) {
+        self.child = Some(child);
+        self.child_desde = Instant::now();
+        self.larp_visto = false;
+        self.sin_larp = 0;
+        self.running = true;
+    }
+
+    /// Botón rojo para cerrar el juego a la fuerza, con un segundo clic para confirmar.
+    fn boton_detener(&mut self, ui: &mut egui::Ui, alto: f32, corto: bool) {
+        let armado = self.detener_desde.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        let texto = match (armado, corto) {
+            (true, true) => "¿Seguro?",
+            (true, false) => "¿Seguro? Pulsa otra vez",
+            (false, true) => "⏹",
+            (false, false) => "⏹  Detener",
+        };
+        let b = egui::Button::new(RichText::new(texto).color(Color32::WHITE).strong().size(if corto { 13.0 } else { 15.0 }))
+            .fill(if armado { Color32::from_rgb(0xC9, 0x2A, 0x2A) } else { Color32::from_rgb(0x8A, 0x22, 0x26) })
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(0.0, alto));
+        let r = ui.add(b).on_hover_text("Cierra el juego y su consola. Lo que no esté guardado se pierde.");
+        if armado {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+        if !r.clicked() {
+            return;
+        }
+        if !armado {
+            self.detener_desde = Some(Instant::now());
+            return;
+        }
+        self.detener_desde = None;
+        match play::detener(self.child.as_mut()) {
+            Ok(()) => self.say(true, "Juego detenido."),
+            Err(e) => self.say(false, format!("No se pudo detener: {e}")),
+        }
+        self.child = None;
+        // Que la siguiente comprobación se haga ya y diga «La partida terminó».
+        self.last_check = Instant::now() - Duration::from_secs(10);
+    }
+
     fn start_game(&mut self) {
         match play::start(&self.root, self.config.consola) {
             Ok(child) => {
-                self.child = Some(child);
-                self.running = true;
+                self.poner_child(child);
                 self.say(true, format!("Arrancando como {}. Los mensajes salen en la consola.", self.config.consola.nombre()));
             }
             Err(e) => self.say(false, format!("No se pudo arrancar: {e}")),
@@ -1564,7 +1645,11 @@ impl App {
             ui.horizontal(|ui| {
                 let label = if self.running { "Juego abierto" } else { "▶   JUGAR CON ESTA VERSIÓN" };
                 let b = theme::primary(label, 20.0).min_size(egui::vec2(330.0, 54.0));
-                if ui.add_enabled(!self.running, b).clicked() {
+                let jugar = ui.add_enabled(!self.running, b).clicked();
+                if self.running {
+                    self.boton_detener(ui, 54.0, false);
+                }
+                if jugar {
                     let ok = active || match versions::activate(&self.root, &v) {
                         Ok(()) => {
                             self.say(true, format!("Activada «{}».", v.info.nombre));

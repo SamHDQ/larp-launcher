@@ -59,6 +59,34 @@ pub fn larp_running() -> bool {
         .unwrap_or(false)
 }
 
+/// Cierra el juego a la fuerza: la consola que abrió el launcher con todo lo que cuelga de ella
+/// (launch.ps1 y larp.exe) y cualquier otro larp.exe que siga abierto. Lo no guardado se pierde.
+pub fn detener(child: Option<&mut Child>) -> Result<(), String> {
+    let taskkill = |args: &[&str]| {
+        Command::new("taskkill")
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+    };
+    if let Some(child) = child {
+        let pid = child.id().to_string();
+        let _ = taskkill(&["/PID", &pid, "/T", "/F"]);
+        let _ = child.wait();
+    }
+    if larp_running() {
+        let _ = taskkill(&["/IM", "larp.exe", "/T", "/F"]);
+    }
+    for _ in 0..20 {
+        if !larp_running() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err("larp.exe sigue abierto; ciérralo desde el Administrador de tareas".into())
+}
+
 /// Abre una carpeta en el Explorador.
 pub fn open_folder(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();
