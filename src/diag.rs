@@ -114,6 +114,38 @@ pub struct Session {
     pub cerrada: bool,
     /// Tramos de pantalla de carga (casi sin draws): no cuentan para tirones.
     pub carga: usize,
+    /// Con `LARP_CARD_TIMES`: lo que ocupó la tarjeta cada cosa, en ms por fotograma de media
+    /// (ponderada por fotogramas) y el máximo de un informe, de más a menos; y la cola de gráficos
+    /// entera, en ms por fotograma.
+    pub tarjeta: Vec<TiempoTarjeta>,
+    pub tarjeta_total: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TiempoTarjeta {
+    pub nombre: String,
+    pub ms: f64,
+    pub ms_max: f64,
+}
+
+/// Una línea de `LARP_CARD_TIMES`: fotogramas, ms por fotograma de la cola de gráficos y cada cosa
+/// con sus ms por fotograma (sin «between lists», que es la tarjeta esperando, no trabajo).
+fn tiempos_tarjeta(msg: &str) -> Option<(f64, f64, Vec<(String, f64)>)> {
+    let frames = num_after(msg, "per frame over ")?;
+    let total = num_after(msg, "graphics queue ")?;
+    let lista = msg.split_once("the longest stretch in ms): ")?.1;
+    let lista = lista.split_once("; the draws of all pipelines").map_or(lista, |x| x.0);
+    let mut cosas = Vec::new();
+    for e in lista.split("; ") {
+        // «nombre 1.234 (5.0, 0.567)»
+        let Some((antes, _)) = e.rsplit_once(" (") else { continue };
+        let Some((nombre, ms)) = antes.rsplit_once(' ') else { continue };
+        let Ok(ms) = ms.parse::<f64>() else { continue };
+        if !nombre.starts_with("between lists") {
+            cosas.push((nombre.to_string(), ms));
+        }
+    }
+    Some((frames, total, cosas))
 }
 
 /// Un tramo de pantalla de carga o menú vacío: la tarjeta casi no dibuja.
@@ -222,6 +254,9 @@ pub fn parse(text: &str) -> Session {
     let mut first: Option<f64> = None;
     let mut cur = Sample::default();
     let mut avisos: BTreeMap<(String, String), Aviso> = BTreeMap::new();
+    // LARP_CARD_TIMES: por nombre, ms·fotograma sumados y el máximo; fotogramas y cola en total.
+    let mut tarjeta: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let (mut t_frames, mut t_cola) = (0.0, 0.0);
     for raw in text.lines() {
         let line = strip_ansi(raw);
         let Some(abs) = seconds(&line) else {
@@ -273,7 +308,18 @@ pub fn parse(text: &str) -> Session {
         s.minutos = t;
         let Some((nivel, origen, msg)) = split_line(&line) else { continue };
 
-        if msg.contains("times between presents") {
+        if msg.contains("(LARP_CARD_TIMES), per frame over") {
+            // Solo con el juego en marcha: en carga apenas dibuja y bajaría las medias.
+            if let Some((frames, total, cosas)) = tiempos_tarjeta(msg).filter(|_| cur.draws >= 100.0) {
+                t_frames += frames;
+                t_cola += total * frames;
+                for (nombre, ms) in cosas {
+                    let e = tarjeta.entry(nombre).or_default();
+                    e.0 += ms * frames;
+                    e.1 = e.1.max(ms);
+                }
+            }
+        } else if msg.contains("times between presents") {
             cur = Sample { t, ..Default::default() };
             cur.mediana = num_after(msg, "median ").unwrap_or(0.0);
             cur.p99 = num_after(msg, "99th ").unwrap_or(0.0);
@@ -338,6 +384,14 @@ pub fn parse(text: &str) -> Session {
         }
     }
     s.avisos = avisos.into_values().collect();
+    if t_frames > 0.0 {
+        s.tarjeta_total = Some(t_cola / t_frames);
+        s.tarjeta = tarjeta
+            .into_iter()
+            .map(|(nombre, (suma, ms_max))| TiempoTarjeta { nombre, ms: suma / t_frames, ms_max })
+            .collect();
+        s.tarjeta.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    }
     s.avisos.sort_by(|a, b| a.primera.total_cmp(&b.primera));
     if s.eventos.len() > 300 {
         s.eventos.truncate(300);
@@ -604,6 +658,25 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
     w(&mut o, String::new());
     w(&mut o, s.ajustes.iter().map(|(k, v)| format!("`{k}={v}`")).collect::<Vec<_>>().join(" · "));
     w(&mut o, String::new());
+    if let Some(total) = s.tarjeta_total {
+        w(&mut o, "## Tiempo de la tarjeta por shader".into());
+        w(&mut o, String::new());
+        w(
+            &mut o,
+            format!(
+                "Medido con `LARP_CARD_TIMES` durante el juego (sin pantallas de carga): la cola de gráficos ocupa de media **{total:.1} ms** por fotograma. \
+                 Lo más caro, en ms por fotograma de media y el peor informe; `draws:` son dibujos con sus shaders (vértices + píxeles), lo demás dispatches de cómputo."
+            ),
+        );
+        w(&mut o, String::new());
+        w(&mut o, "| # | Qué | ms/fotograma | % de la cola | Peor |".into());
+        w(&mut o, "|---|---|---|---|---|".into());
+        for (i, t) in s.tarjeta.iter().take(25).enumerate() {
+            let pct = if total > 0.0 { t.ms / total * 100.0 } else { 0.0 };
+            w(&mut o, format!("| {} | `{}` | {:.2} | {:.1} % | {:.2} |", i + 1, t.nombre.replace('|', "/"), t.ms, pct, t.ms_max));
+        }
+        w(&mut o, String::new());
+    }
     w(&mut o, "## Peores tirones".into());
     w(&mut o, String::new());
     if s.peores.is_empty() {
@@ -853,5 +926,22 @@ settings       C:\\x\\settings.ini: 89 of 103 options set: language=es, frame_ra
         let list = vec![jugada, menu, vieja];
         assert_eq!(anterior(&list, 0).map(|s| s.commit.as_str()), Some("vieja"));
         assert!(anterior(&list, 2).is_none());
+    }
+
+    #[test]
+    fn card_times_give_the_heaviest_shaders() {
+        let fps = "2026-12-10T12:00:05.1Z  INFO larp_gpu::host: 20.0 fps, 50.0 ms/frame (0.6 ms preparing), 3000 draws/frame; the card about 98% busy\n";
+        let times = |a: f64, b: f64| format!(
+            "2026-12-10T12:00:05.2Z  INFO larp_gpu::cardzones: the card's time by what ran (LARP_CARD_TIMES), per frame over 100 frames: graphics queue 48.00 ms in 300 kinds, compute queue 0.00 ms in 0 kinds, 0.0 marks not taken (list full); the heaviest as ms a frame (stretches a frame, the longest stretch in ms): compute 191ecaed66eea3b1 {a:.3} (3.0, 4.100); between lists 5.000 (40.0, 1.000); draws: vertex aa + pixel bb {b:.3} (12.0, 0.900); the draws of all pipelines by their last stage's program (the pixel program where there is one), the heaviest thirty of 2 as ms a frame: pixel bb 3.000\n"
+        );
+        let log = format!("{LOG}{fps}{}{fps}{}", times(10.0, 3.0), times(6.0, 5.0));
+        let s = parse(&log);
+        assert_eq!(s.tarjeta_total, Some(48.0));
+        let names: Vec<&str> = s.tarjeta.iter().map(|t| t.nombre.as_str()).collect();
+        assert_eq!(names, ["compute 191ecaed66eea3b1", "draws: vertex aa + pixel bb"]);
+        assert!((s.tarjeta[0].ms - 8.0).abs() < 1e-9 && s.tarjeta[0].ms_max == 10.0);
+        assert!((s.tarjeta[1].ms - 4.0).abs() < 1e-9);
+        let texto = informe(&s, None, None);
+        assert!(texto.contains("## Tiempo de la tarjeta por shader") && texto.contains("`compute 191ecaed66eea3b1` | 8.00 | 16.7 %"));
     }
 }

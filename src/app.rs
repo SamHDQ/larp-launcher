@@ -99,7 +99,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.2";
+pub const LAUNCHER_VERSION: &str = "v0.8.3";
 
 pub struct App {
     root: PathBuf,
@@ -1128,6 +1128,11 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.3",
+                &[
+                    "Diagnóstico: con LARP_CARD_TIMES=1 en user.env, el informe dice qué shaders se llevan el tiempo de la tarjeta («Tiempo de la tarjeta por shader»).",
+                ],
+            ),            (
                 "v0.8.2",
                 &[
                     "«⏹ Detener» cierra primero solo el juego y deja que se guarde su log; así la partida sale en Diagnóstico.",
