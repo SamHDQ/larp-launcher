@@ -16,6 +16,9 @@ pub struct Info {
     pub descripcion: String,
     pub fecha: String,
     pub sha256: String,
+    /// La etiqueta de GitHub (v1.3.1-rc.3) si es una versión oficial descargada por el launcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oficial: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +94,7 @@ pub fn save(root: &Path, exe: &Path, nombre: &str, descripcion: &str, fecha: Opt
         descripcion: descripcion.trim().into(),
         fecha: fecha.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
         sha256: hash,
+        oficial: None,
     };
     let json = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
     fs::write(dir.join("info.json"), json).map_err(|e| format!("no pude escribir info.json: {e}"))?;

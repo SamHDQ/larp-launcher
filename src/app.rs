@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::build;
 use crate::diag::{self, Session};
 use crate::play::{self, Consola};
+use crate::oficial::{self, Release};
 use crate::saves;
 use crate::settings::{self, GameSettings};
 use crate::theme::{self, ACCENT, BAD, GOOD, LINE, MUTED, WARN};
@@ -20,11 +21,18 @@ use crate::versions::{self, Version};
 #[derive(Serialize, Deserialize)]
 struct Config {
     consola: Consola,
+    /// Instalar sola cada versión oficial nueva al abrir el launcher.
+    #[serde(default = "si")]
+    auto_oficial: bool,
+}
+
+fn si() -> bool {
+    true
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { consola: Consola::SeriesS }
+        Config { consola: Consola::SeriesS, auto_oficial: true }
     }
 }
 
@@ -33,6 +41,7 @@ enum Page {
     Inicio,
     Notas,
     /// Una versión de la lista, por su lugar en `App::versions`.
+    Oficial,
     Lanzar(usize),
     Anadir,
     Versiones,
@@ -44,7 +53,7 @@ enum Page {
     Diagnostico,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.4.0";
+pub const LAUNCHER_VERSION: &str = "v0.5.0";
 
 pub struct App {
     root: PathBuf,
@@ -71,6 +80,9 @@ pub struct App {
     editing: Option<PathBuf>,
     edit_name: String,
     edit_desc: String,
+    oficial_rx: Option<mpsc::Receiver<oficial::Msg>>,
+    oficial_latest: Option<Result<Release, String>>,
+    oficial_progress: Option<String>,
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -117,6 +129,9 @@ impl App {
             editing: None,
             edit_name: String::new(),
             edit_desc: String::new(),
+            oficial_rx: None,
+            oficial_latest: None,
+            oficial_progress: None,
         };
         if !app.root.join("bin").join("launch.ps1").is_file() {
             app.say(false, format!("No encuentro bin\\launch.ps1 en {}", app.root.display()));
@@ -126,6 +141,7 @@ impl App {
             }
         }
         app.refresh();
+        app.check_oficial(app.config.auto_oficial);
         let start = match page {
             Some("versiones") => Page::Versiones,
             Some("ajustes") => Page::Ajustes,
@@ -133,6 +149,7 @@ impl App {
             Some("diagnostico") => Page::Diagnostico,
             Some("notas") => Page::Notas,
             Some("anadir") => Page::Anadir,
+            Some("oficial") => Page::Oficial,
             Some("partidas") => Page::Partidas,
             Some("mods") => Page::Mods,
             Some("carpetas") => Page::Carpetas,
@@ -184,6 +201,36 @@ impl App {
                 }
                 self.build = Some(info);
                 self.build_rx = None;
+            }
+        }
+        let mut msgs = Vec::new();
+        if let Some(rx) = &self.oficial_rx {
+            while let Ok(m) = rx.try_recv() {
+                msgs.push(m);
+            }
+        }
+        for m in msgs {
+            match m {
+                oficial::Msg::Latest(r) => {
+                    if let Err(e) = &r {
+                        self.say(false, format!("Larp original: {e}"));
+                    }
+                    self.oficial_latest = Some(r);
+                    if !self.config.auto_oficial || !self.oficial_nueva() {
+                        self.oficial_rx = None;
+                        self.oficial_progress = None;
+                    }
+                }
+                oficial::Msg::Progress(t) => self.oficial_progress = Some(t),
+                oficial::Msg::Installed(r) => {
+                    self.oficial_rx = None;
+                    self.oficial_progress = None;
+                    match r {
+                        Ok(v) => self.say(true, format!("Instalada «{}». Está en Lanzar.", v.info.nombre)),
+                        Err(e) => self.say(false, format!("No se pudo instalar la oficial: {e}")),
+                    }
+                    self.refresh();
+                }
             }
         }
         if self.last_check.elapsed() < Duration::from_secs(2) {
@@ -252,10 +299,19 @@ impl App {
             ui.label(RichText::new("launcher").size(15.0).color(MUTED));
         });
         ui.add_space(8.0);
+        let h = (ui.available_height() - 80.0).max(100.0);
+        egui::ScrollArea::vertical().max_height(h).auto_shrink([false, true]).show(ui, |ui| self.sidebar_nav(ui));
+        self.sidebar_footer(ui);
+    }
+
+    fn sidebar_nav(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         self.nav(ui, Page::Inicio, "🏠", "Inicio", false);
         self.nav(ui, Page::Notas, "📰", "Notas de la versión", false);
         Self::group(ui, "LANZAR");
+        let nueva = self.oficial_nueva();
+        let label = if self.oficial_progress.is_some() { "⭐ Larp original  ⏳" } else if nueva { "⭐ Larp original  🆕" } else { "⭐ Larp original" };
+        self.nav(ui, Page::Oficial, "", label, true);
         let names: Vec<(String, bool)> = self
             .versions
             .iter()
@@ -275,6 +331,9 @@ impl App {
         Self::group(ui, "AVANZADO");
         self.nav(ui, Page::Build, "🔧", "Build propia", false);
         self.nav(ui, Page::Diagnostico, "📊", "Diagnóstico", false);
+    }
+
+    fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(12.0);
@@ -720,6 +779,15 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.5.0",
+                &[
+                    "Nuevo: «Larp original» en Lanzar, con la última versión oficial para Windows NVIDIA.",
+                    "Botones: GitHub (repositorio oficial), Actualizar (busca y si hay nueva la instala), Instalar y Notas en GitHub.",
+                    "Al abrir el launcher busca versión oficial nueva y la instala sola (se puede desactivar). No cambia tu versión activa.",
+                    "Cada descarga se comprueba con las huellas SHA-256 que publica el proyecto; si no coinciden, no se instala.",
+                ],
+            ),
+            (
                 "v0.4.0",
                 &[
                     "Nuevo: «Añadir build» en Lanzar. Elige cualquier .exe (con el explorador, pegando la ruta o con los atajos a tu código y a la instalación CNF), ponle nombre y descripción.",
@@ -768,6 +836,154 @@ impl App {
             });
             ui.add_space(8.0);
         }
+    }
+
+    // ---------------------------------------------------------------- Larp original
+
+    /// Busca la última oficial; con `install_new`, la instala si no la tienes.
+    fn check_oficial(&mut self, install_new: bool) {
+        if self.oficial_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        oficial::check(self.root.clone(), install_new, tx);
+        self.oficial_rx = Some(rx);
+        self.oficial_progress = Some(if install_new { "Buscando versión nueva…".into() } else { "Consultando GitHub…".into() });
+    }
+
+    fn install_oficial(&mut self, r: Release) {
+        if self.oficial_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let root = self.root.clone();
+        std::thread::spawn(move || {
+            let out = oficial::install(&root, &r, &tx);
+            let _ = tx.send(oficial::Msg::Installed(out));
+        });
+        self.oficial_rx = Some(rx);
+        self.oficial_progress = Some("Empezando la descarga…".into());
+    }
+
+    /// Hay una oficial más nueva que no tienes instalada.
+    fn oficial_nueva(&self) -> bool {
+        match &self.oficial_latest {
+            Some(Ok(r)) => !self.versions.iter().any(|v| v.info.oficial.as_deref() == Some(r.tag.as_str())),
+            _ => false,
+        }
+    }
+
+    fn page_oficial(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Larp original", "La versión oficial de LarpCity para Windows NVIDIA, tal cual la publican en GitHub.");
+        let busy = self.oficial_progress.clone();
+        let latest = self.oficial_latest.clone();
+        let installed_latest = match &latest {
+            Some(Ok(r)) => self.versions.iter().position(|v| v.info.oficial.as_deref() == Some(r.tag.as_str())),
+            _ => None,
+        };
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("ÚLTIMA VERSIÓN OFICIAL").size(12.0).color(MUTED).strong());
+                    match &latest {
+                        Some(Ok(r)) => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&r.tag).size(22.0).strong());
+                                if r.prueba {
+                                    theme::chip(ui, "de prueba", WARN);
+                                }
+                                if installed_latest.is_some() {
+                                    theme::chip(ui, "INSTALADA", GOOD);
+                                } else {
+                                    theme::chip(ui, "NUEVA", ACCENT);
+                                }
+                            });
+                            ui.label(RichText::new(format!("{} · publicada {}", r.nombre, r.fecha)).color(MUTED));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("No pude consultar GitHub: {e}")).color(BAD));
+                        }
+                        None => {
+                            ui.label(RichText::new("Consultando…").color(MUTED));
+                        }
+                    }
+                });
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("🐙  GitHub").strong())).on_hover_text(oficial::REPO_URL).clicked() {
+                    oficial::open_url(oficial::REPO_URL);
+                }
+                if ui.add_enabled(busy.is_none(), egui::Button::new("🔄  Actualizar")).on_hover_text("Busca si hay una versión nueva y, si la hay, la instala").clicked() {
+                    self.check_oficial(true);
+                }
+                match (&latest, installed_latest) {
+                    (Some(Ok(_)), Some(j)) => {
+                        if ui.add(theme::primary("▶  Jugar con ella", 15.0)).clicked() {
+                            self.open_page(Page::Lanzar(j));
+                        }
+                    }
+                    (Some(Ok(r)), None) => {
+                        if ui.add_enabled(busy.is_none(), theme::primary("⬇  Instalar", 15.0)).clicked() {
+                            self.install_oficial(r.clone());
+                        }
+                    }
+                    _ => {
+                        ui.add_enabled(false, theme::primary("⬇  Instalar", 15.0));
+                    }
+                }
+                if let Some(Ok(r)) = &latest {
+                    if ui.button("📄  Notas en GitHub").clicked() {
+                        oficial::open_url(&r.page_url);
+                    }
+                }
+            });
+            if let Some(t) = &busy {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(t).color(ACCENT));
+                });
+            }
+            ui.add_space(10.0);
+            let before = self.config.auto_oficial;
+            ui.checkbox(&mut self.config.auto_oficial, "Instalar sola cada versión nueva al abrir el launcher");
+            if self.config.auto_oficial != before {
+                self.save_config();
+            }
+            ui.label(
+                RichText::new(
+                    "Instalar descarga el paquete oficial (unos 18 MB), comprueba sus huellas SHA-256 con las publicadas \
+                     y lo guarda como una versión más. No cambia la versión con la que juegas hasta que tú la elijas.",
+                )
+                .size(12.5)
+                .color(MUTED),
+            );
+        });
+        ui.add_space(10.0);
+        let mine: Vec<(usize, Version)> =
+            self.versions.iter().cloned().enumerate().filter(|(_, v)| v.info.oficial.is_some()).collect();
+        theme::card(ui, |ui| {
+            theme::section(ui, "Oficiales instaladas");
+            if mine.is_empty() {
+                ui.label(RichText::new("Ninguna todavía.").color(MUTED));
+            }
+            for (j, v) in &mine {
+                let active = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&v.info.nombre).strong());
+                    if active {
+                        theme::chip(ui, "ACTIVA", GOOD);
+                    }
+                    ui.label(RichText::new(&v.info.fecha).size(12.5).color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Abrir").clicked() {
+                            self.open_page(Page::Lanzar(*j));
+                        }
+                    });
+                });
+            }
+        });
     }
 
     // ---------------------------------------------------------------- Añadir build
@@ -1226,6 +1442,7 @@ impl eframe::App for App {
                     Page::Inicio => self.page_inicio(ui),
                     Page::Notas => self.page_notas(ui),
                     Page::Anadir => self.page_anadir(ui),
+                    Page::Oficial => self.page_oficial(ui),
                     Page::Lanzar(i) => self.page_lanzar(ui, i),
                     Page::Partidas => self.page_partidas(ui),
                     Page::Mods => self.page_mods(ui),
