@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::build;
 use crate::diag::{self, Session};
 use crate::play::{self, Consola};
+use crate::saves;
 use crate::settings::{self, GameSettings};
 use crate::theme::{self, ACCENT, BAD, GOOD, LINE, MUTED, WARN};
 use crate::versions::{self, Version};
@@ -30,19 +31,19 @@ impl Default for Config {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Page {
     Inicio,
+    Notas,
+    /// Una versión de la lista, por su lugar en `App::versions`.
+    Lanzar(usize),
     Versiones,
+    Partidas,
+    Mods,
+    Carpetas,
     Ajustes,
     Build,
     Diagnostico,
 }
 
-const PAGES: &[(Page, &str, &str)] = &[
-    (Page::Inicio, "🏠", "Inicio"),
-    (Page::Versiones, "🗂", "Versiones"),
-    (Page::Ajustes, "⚙", "Ajustes del juego"),
-    (Page::Build, "🔧", "Build propia"),
-    (Page::Diagnostico, "📊", "Diagnóstico"),
-];
+pub const LAUNCHER_VERSION: &str = "v0.3.0";
 
 pub struct App {
     root: PathBuf,
@@ -61,6 +62,8 @@ pub struct App {
     sessions: Option<Vec<Session>>,
     build: Option<build::Info>,
     build_rx: Option<mpsc::Receiver<build::Info>>,
+    backups: Option<Vec<saves::Backup>>,
+    confirm_restore: Option<PathBuf>,
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -99,6 +102,8 @@ impl App {
             sessions: None,
             build: None,
             build_rx: None,
+            backups: None,
+            confirm_restore: None,
         };
         if !app.root.join("bin").join("launch.ps1").is_file() {
             app.say(false, format!("No encuentro bin\\launch.ps1 en {}", app.root.display()));
@@ -113,6 +118,11 @@ impl App {
             Some("ajustes") => Page::Ajustes,
             Some("build") => Page::Build,
             Some("diagnostico") => Page::Diagnostico,
+            Some("notas") => Page::Notas,
+            Some("partidas") => Page::Partidas,
+            Some("mods") => Page::Mods,
+            Some("carpetas") => Page::Carpetas,
+            Some(p) if p.starts_with("lanzar") => Page::Lanzar(p[6..].parse().unwrap_or(0)),
             _ => Page::Inicio,
         };
         app.open_page(start);
@@ -183,48 +193,89 @@ impl App {
 
     fn open_page(&mut self, page: Page) {
         self.page = page;
+        self.confirm_delete = None;
         match page {
             Page::Ajustes => self.settings = None,
             Page::Diagnostico => self.sessions = None,
-            Page::Build if self.build.is_none() && self.build_rx.is_none() => self.build_rx = Some(build::read_async(false)),
-            Page::Versiones => self.refresh(),
+            Page::Build | Page::Notas if self.build.is_none() && self.build_rx.is_none() => {
+                self.build_rx = Some(build::read_async(false))
+            }
+            Page::Versiones | Page::Lanzar(_) => self.refresh(),
+            Page::Partidas => self.backups = None,
             _ => {}
         }
     }
 
     // ---------------------------------------------------------------- menú lateral
 
+    /// Un botón del menú; `sub` lo sangra como sub-apartado.
+    fn nav(&mut self, ui: &mut egui::Ui, page: Page, icon: &str, name: &str, sub: bool) {
+        let selected = self.page == page;
+        let label = if sub { format!("   └ {name}") } else { format!("{icon}   {name}") };
+        let text = RichText::new(label).size(if sub { 14.0 } else { 15.0 }).color(if selected { Color32::WHITE } else { MUTED });
+        let button = egui::Button::new(text)
+            .fill(if selected { theme::ACCENT_DIM } else { Color32::TRANSPARENT })
+            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+            .corner_radius(CornerRadius::same(8))
+            .truncate()
+            .min_size(egui::vec2(ui.available_width(), if sub { 26.0 } else { 32.0 }));
+        if ui.add(button).on_hover_text(name).clicked() {
+            self.open_page(page);
+        }
+    }
+
+    fn group(ui: &mut egui::Ui, text: &str) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(text).size(11.5).color(MUTED).strong());
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(18.0);
+        ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("LARP").size(30.0).strong().color(ACCENT));
-            ui.label(RichText::new("launcher").size(16.0).color(MUTED));
+            ui.label(RichText::new("LARP").size(28.0).strong().color(ACCENT));
+            ui.label(RichText::new("launcher").size(15.0).color(MUTED));
         });
-        ui.add_space(22.0);
-        for &(page, icon, name) in PAGES {
-            let selected = self.page == page;
-            let text = RichText::new(format!("{icon}   {name}")).size(15.5).color(if selected { Color32::WHITE } else { MUTED });
-            let button = egui::Button::new(text)
-                .fill(if selected { theme::ACCENT_DIM } else { Color32::TRANSPARENT })
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(10))
-                .min_size(egui::vec2(ui.available_width(), 40.0));
-            if ui.add(button).clicked() {
-                self.open_page(page);
-            }
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        self.nav(ui, Page::Inicio, "🏠", "Inicio", false);
+        self.nav(ui, Page::Notas, "📰", "Notas de la versión", false);
+        Self::group(ui, "LANZAR");
+        let names: Vec<(String, bool)> = self
+            .versions
+            .iter()
+            .map(|v| (v.info.nombre.clone(), self.active_hash.as_deref() == Some(v.info.sha256.as_str())))
+            .collect();
+        for (i, (name, active)) in names.iter().enumerate().take(4) {
+            let label = if *active { format!("● {name}") } else { name.clone() };
+            self.nav(ui, Page::Lanzar(i), "", &label, true);
         }
+        self.nav(ui, Page::Versiones, "🗂", "Todas las versiones", false);
+        Self::group(ui, "TU JUEGO");
+        self.nav(ui, Page::Partidas, "💾", "Partidas", false);
+        self.nav(ui, Page::Ajustes, "⚙", "Ajustes del juego", false);
+        self.nav(ui, Page::Mods, "🧩", "Mods", false);
+        self.nav(ui, Page::Carpetas, "📁", "Carpetas", false);
+        Self::group(ui, "AVANZADO");
+        self.nav(ui, Page::Build, "🔧", "Build propia", false);
+        self.nav(ui, Page::Diagnostico, "📊", "Diagnóstico", false);
+
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(14.0);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(LAUNCHER_VERSION).size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("🚪 Salir").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+            ui.add_space(6.0);
             if self.running {
                 theme::chip(ui, "● Juego abierto", GOOD);
             } else {
                 theme::chip(ui, "○ Juego cerrado", MUTED);
             }
-            ui.add_space(4.0);
-            let name = self.active_version().map(|v| v.info.nombre.clone()).unwrap_or_else(|| "versión sin guardar".into());
-            ui.label(RichText::new(name).size(12.5).color(MUTED));
-            ui.label(RichText::new("Versión activa").size(11.5).color(MUTED).strong());
         });
     }
 
@@ -624,6 +675,365 @@ impl App {
             self.sessions = None;
         }
     }
+
+    // ---------------------------------------------------------------- Notas de la versión
+
+    fn page_notas(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Notas de la versión", "Qué ha cambiado en el launcher y en tu build.");
+        theme::card(ui, |ui| {
+            theme::section(ui, "Tu build (mi-version)");
+            ui.label(RichText::new("Cambios que lleva tu larp.exe encima del oficial:").size(12.5).color(MUTED));
+            ui.add_space(4.0);
+            match &self.build {
+                Some(info) => {
+                    for (hash, title) in &info.ours {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(hash).monospace().color(ACCENT));
+                            ui.label(title);
+                        });
+                    }
+                    if info.ours.is_empty() {
+                        ui.label(RichText::new("Ninguno: es igual que la oficial.").color(MUTED));
+                    }
+                }
+                None => {
+                    ui.spinner();
+                }
+            }
+        });
+        ui.add_space(10.0);
+        let notes: &[(&str, &[&str])] = &[
+            (
+                "v0.3.0",
+                &[
+                    "Menú agrupado: «Lanzar» muestra tus versiones; cada una tiene su página con «Jugar con esta versión».",
+                    "Nuevo: Notas de la versión.",
+                    "Nuevo: Partidas, con copias de seguridad y restaurar (antes de restaurar se guardan las actuales).",
+                    "Nuevo: Mods, para activar y desactivar los .dll / .asi de la carpeta mods sin borrarlos.",
+                    "Nuevo: Carpetas, con accesos a todas las carpetas del juego.",
+                    "Botón Salir y número de versión abajo del menú.",
+                ],
+            ),
+            (
+                "v0.2.0",
+                &[
+                    "Rediseño: tema oscuro, menú lateral y tarjetas.",
+                    "Ajustes del juego con perfiles rápidos (Rendimiento, Equilibrado, Fluidez visual, Calidad).",
+                    "Build propia: buscar novedades oficiales y «Actualizar y compilar».",
+                    "Diagnóstico: FPS, tirones, RAM y VRAM de cada partida.",
+                ],
+            ),
+            (
+                "v0.1.0",
+                &[
+                    "Primera versión: Jugar (Series S / X) y Versiones (guardar, activar, borrar).",
+                    "Los lanzadores preparan solos los efectos gráficos tras un larp.exe nuevo y guardan el log de cada partida.",
+                ],
+            ),
+        ];
+        for (version, items) in notes {
+            theme::card(ui, |ui| {
+                theme::section(ui, version);
+                for item in *items {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("•").color(ACCENT));
+                        ui.label(*item);
+                    });
+                }
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    // ---------------------------------------------------------------- Lanzar una versión
+
+    fn console_picker(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("CONSOLA").size(12.0).color(MUTED).strong());
+        ui.horizontal(|ui| {
+            let before = self.config.consola;
+            for (c, title, sub) in [
+                (Consola::SeriesS, "Series S", "Recomendada para 8 GB de VRAM"),
+                (Consola::SeriesX, "Series X", "Más detalle, más memoria"),
+            ] {
+                let selected = self.config.consola == c;
+                let r = egui::Frame::new()
+                    .fill(if selected { theme::ACCENT_DIM } else { theme::CARD_HI })
+                    .stroke(Stroke::new(1.5, if selected { ACCENT } else { LINE }))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(200.0);
+                        ui.label(RichText::new(title).size(16.0).strong());
+                        ui.label(RichText::new(sub).size(12.5).color(MUTED));
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if r.clicked() {
+                    self.config.consola = c;
+                }
+            }
+            if self.config.consola != before {
+                self.save_config();
+            }
+        });
+    }
+
+    fn start_game(&mut self) {
+        match play::start(&self.root, self.config.consola) {
+            Ok(child) => {
+                self.child = Some(child);
+                self.running = true;
+                self.say(true, format!("Arrancando como {}. Los mensajes salen en la consola.", self.config.consola.nombre()));
+            }
+            Err(e) => self.say(false, format!("No se pudo arrancar: {e}")),
+        }
+    }
+
+    fn page_lanzar(&mut self, ui: &mut egui::Ui, i: usize) {
+        let Some(v) = self.versions.get(i).cloned() else {
+            theme::title(ui, "Lanzar", "Esa versión ya no está.");
+            return;
+        };
+        let active = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
+        theme::title(ui, &v.info.nombre, &format!("Guardada el {}", v.info.fecha));
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                if active {
+                    theme::chip(ui, "ACTIVA", GOOD);
+                } else {
+                    theme::chip(ui, "No activa", MUTED);
+                }
+            });
+            ui.add_space(6.0);
+            if !v.info.descripcion.is_empty() {
+                ui.label(&v.info.descripcion);
+            }
+            ui.label(RichText::new(format!("SHA-256: {}", v.info.sha256)).size(11.5).monospace().color(MUTED));
+            ui.add_space(14.0);
+            self.console_picker(ui);
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                let label = if self.running { "Juego abierto" } else { "▶   JUGAR CON ESTA VERSIÓN" };
+                let b = theme::primary(label, 20.0).min_size(egui::vec2(330.0, 54.0));
+                if ui.add_enabled(!self.running, b).clicked() {
+                    let ok = active || match versions::activate(&self.root, &v) {
+                        Ok(()) => {
+                            self.say(true, format!("Activada «{}».", v.info.nombre));
+                            true
+                        }
+                        Err(e) => {
+                            self.say(false, format!("No se pudo activar: {e}"));
+                            false
+                        }
+                    };
+                    self.refresh();
+                    if ok {
+                        self.start_game();
+                    }
+                }
+                if !active && ui.add_enabled(!self.running, egui::Button::new("Solo activar")).clicked() {
+                    match versions::activate(&self.root, &v) {
+                        Ok(()) => self.say(true, format!("Activada «{}». La próxima partida la usará.", v.info.nombre)),
+                        Err(e) => self.say(false, format!("No se pudo activar: {e}")),
+                    }
+                    self.refresh();
+                }
+            });
+            if !active {
+                ui.label(
+                    RichText::new("Al jugar con una versión nueva, primero se preparan los efectos gráficos (el juego se abre y se cierra solo una vez).")
+                        .size(12.5)
+                        .color(MUTED),
+                );
+            }
+        });
+        ui.add_space(10.0);
+        let mine: Vec<Session> = self.sessions().iter().filter(|s| !s.commit.is_empty() && v.info.descripcion.contains(&s.commit[..7.min(s.commit.len())])).cloned().collect();
+        if !mine.is_empty() {
+            theme::card(ui, |ui| {
+                theme::section(ui, "Partidas con esta versión");
+                for s in mine.iter().take(5) {
+                    ui.label(format!("{} · {:.0} min · {:.1} FPS · {} tirones", s.fecha, s.minutos, s.fps_media.unwrap_or(0.0), s.tirones));
+                }
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------- Partidas
+
+    fn page_partidas(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Partidas", "Tus partidas guardadas y sus copias de seguridad.");
+        if self.backups.is_none() {
+            self.backups = Some(saves::list(&self.root));
+        }
+        let saves_dir = saves::saves_dir(&self.root);
+        theme::card(ui, |ui| {
+            match &saves_dir {
+                Some(dir) => {
+                    let (n, bytes) = saves::size(dir);
+                    ui.horizontal(|ui| {
+                        theme::stat(ui, &n.to_string(), "archivos de partida", ACCENT);
+                        ui.add_space(24.0);
+                        theme::stat(ui, &format!("{:.0} KB", bytes as f64 / 1024.0), "en total", MUTED);
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary("💾  Hacer copia de seguridad", 15.0)).clicked() {
+                            match saves::backup(&self.root, "manual") {
+                                Ok(b) => self.messages.push((true, format!("Copia hecha: {}.", b.nombre))),
+                                Err(e) => self.messages.push((false, e)),
+                            }
+                            self.backups = None;
+                        }
+                        if ui.button("📁  Abrir partidas").clicked() {
+                            play::open_folder(dir);
+                        }
+                    });
+                }
+                None => {
+                    ui.label(RichText::new("No encuentro la carpeta de partidas (data\\...\\saves). ¿Has jugado ya con esta carpeta?").color(WARN));
+                }
+            }
+        });
+        ui.add_space(10.0);
+        let backups = self.backups.clone().unwrap_or_default();
+        theme::card(ui, |ui| {
+            theme::section(ui, "Copias de seguridad");
+            if backups.is_empty() {
+                ui.label(RichText::new("Aún no hay copias.").color(MUTED));
+            }
+            let mut restore = None;
+            for b in &backups {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&b.nombre).strong());
+                    ui.label(RichText::new(format!("{} archivos · {:.0} KB", b.archivos, b.bytes as f64 / 1024.0)).color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.confirm_restore.as_ref() == Some(&b.dir) {
+                            if ui.button(RichText::new("¿Seguro? Restaurar").color(WARN)).clicked() {
+                                restore = Some(b.clone());
+                            }
+                        } else if ui.add_enabled(!self.running, egui::Button::new("Restaurar")).clicked() {
+                            self.confirm_restore = Some(b.dir.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(b) = restore {
+                self.confirm_restore = None;
+                match saves::restore(&self.root, &b) {
+                    Ok(()) => self.messages.push((true, format!("Restaurada «{}». Tus partidas de antes quedaron en una copia nueva.", b.nombre))),
+                    Err(e) => self.messages.push((false, e)),
+                }
+                self.backups = None;
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Restaurar guarda primero tus partidas actuales en otra copia, por si te arrepientes.").size(12.5).color(MUTED));
+        });
+    }
+
+    // ---------------------------------------------------------------- Mods
+
+    fn page_mods(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Mods", "Los .dll / .asi de la carpeta mods se cargan al arrancar el juego.");
+        let dir = self.root.join("mods");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                p.is_file() && (n.ends_with(".dll") || n.ends_with(".asi") || n.ends_with(".dll.off") || n.ends_with(".asi.off"))
+            })
+            .collect();
+        files.sort();
+        theme::card(ui, |ui| {
+            if files.is_empty() {
+                ui.label(RichText::new("No hay mods. Copia aquí los .dll o .asi y aparecerán en esta lista.").color(MUTED));
+            }
+            let mut toggle = None;
+            for f in &files {
+                let name = f.file_name().unwrap().to_string_lossy().to_string();
+                let on = !name.ends_with(".off");
+                ui.horizontal(|ui| {
+                    let mut checked = on;
+                    if ui.add_enabled(!self.running, egui::Checkbox::new(&mut checked, "")).changed() {
+                        toggle = Some(f.clone());
+                    }
+                    ui.label(RichText::new(name.trim_end_matches(".off")).strong());
+                    if on {
+                        theme::chip(ui, "activo", GOOD);
+                    } else {
+                        theme::chip(ui, "desactivado", MUTED);
+                    }
+                });
+            }
+            if let Some(f) = toggle {
+                let name = f.to_string_lossy().to_string();
+                let to = match name.strip_suffix(".off") {
+                    Some(base) => PathBuf::from(base),
+                    None => PathBuf::from(format!("{name}.off")),
+                };
+                if let Err(e) = std::fs::rename(&f, &to) {
+                    self.messages.push((false, format!("No pude cambiar el mod: {e}")));
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("📁  Abrir carpeta mods").clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    play::open_folder(&dir);
+                }
+            });
+            ui.label(RichText::new("Desactivar un mod solo le cambia el nombre (añade .off); no se borra nada.").size(12.5).color(MUTED));
+        });
+    }
+
+    // ---------------------------------------------------------------- Carpetas
+
+    fn page_carpetas(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Carpetas", "Accesos rápidos a todo lo que usa el juego.");
+        let game = std::fs::read_to_string(self.root.join("game-dir.txt")).ok().map(|t| PathBuf::from(t.trim().trim_start_matches('\u{feff}')));
+        let mut folders: Vec<(&str, &str, PathBuf)> = vec![
+            ("🎮", "Carpeta del launcher", self.root.clone()),
+            ("🗂", "Versiones guardadas", versions::versions_dir(&self.root)),
+            ("💾", "Datos y partidas", self.root.join("data")),
+            ("🛟", "Copias de seguridad", saves::backups_dir(&self.root)),
+            ("📄", "Logs", self.root.join("logs")),
+            ("🧩", "Mods", self.root.join("mods")),
+            ("⚡", "Caché de shaders", self.root.join("cache")),
+            ("🔧", "Código (mi-version)", PathBuf::from(build::REPO)),
+        ];
+        if let Some(g) = game {
+            folders.insert(1, ("🕹", "Juego", g));
+        }
+        for (icon, name, path) in &folders {
+            let exists = path.exists();
+            let r = egui::Frame::new()
+                .fill(theme::CARD)
+                .stroke(Stroke::new(1.0, LINE))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{icon}  {name}")).size(15.5).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let text = if exists { path.display().to_string() } else { format!("{} (aún no existe)", path.display()) };
+                            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(MUTED)).truncate());
+                        });
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.clicked() {
+                let _ = std::fs::create_dir_all(path);
+                play::open_folder(path);
+            }
+            ui.add_space(6.0);
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -652,6 +1062,11 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
                     Page::Inicio => self.page_inicio(ui),
+                    Page::Notas => self.page_notas(ui),
+                    Page::Lanzar(i) => self.page_lanzar(ui, i),
+                    Page::Partidas => self.page_partidas(ui),
+                    Page::Mods => self.page_mods(ui),
+                    Page::Carpetas => self.page_carpetas(ui),
                     Page::Versiones => self.page_versiones(ui),
                     Page::Ajustes => self.page_ajustes(ui),
                     Page::Build => self.page_build(ui),

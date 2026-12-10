@@ -5,6 +5,7 @@ mod app;
 mod build;
 mod diag;
 mod play;
+mod saves;
 mod settings;
 mod theme;
 mod versions;
