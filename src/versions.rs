@@ -99,6 +99,38 @@ pub fn save(root: &Path, exe: &Path, nombre: &str, descripcion: &str, fecha: Opt
 
 /// Pone `version` como activa (`bin\larp.exe`). Si la activa no está guardada aún, la guarda antes
 /// para no perderla.
+/// Cambia el nombre y la descripción de una versión (solo su info.json; la carpeta no se mueve).
+pub fn rename(version: &Version, nombre: &str, descripcion: &str) -> Result<Version, String> {
+    let nombre = nombre.trim();
+    if nombre.is_empty() {
+        return Err("el nombre no puede quedar vacío".into());
+    }
+    let mut info = version.info.clone();
+    info.nombre = nombre.into();
+    info.descripcion = descripcion.trim().into();
+    let json = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+    fs::write(version.dir.join("info.json"), json).map_err(|e| format!("no pude escribir info.json: {e}"))?;
+    Ok(Version { dir: version.dir.clone(), info })
+}
+
+/// Añade un exe elegido a mano. Si ya hay una versión con ese mismo exe, lo dice en vez de duplicarlo.
+pub fn add(root: &Path, exe: &Path, nombre: &str, descripcion: &str) -> Result<Version, String> {
+    if !exe.is_file() {
+        return Err(format!("no existe el archivo {}", exe.display()));
+    }
+    if exe.extension().map(|e| e.to_string_lossy().to_lowercase()) != Some("exe".into()) {
+        return Err("tiene que ser un archivo .exe".into());
+    }
+    let hash = sha256(exe).map_err(|e| format!("no pude leer {}: {e}", exe.display()))?;
+    if let Some(v) = list(root).into_iter().find(|v| v.info.sha256 == hash) {
+        return Err(format!("ese exe ya está guardado como «{}»", v.info.nombre));
+    }
+    if nombre.trim().is_empty() {
+        return Err("ponle un nombre".into());
+    }
+    save(root, exe, nombre, descripcion, None)
+}
+
 pub fn activate(root: &Path, version: &Version) -> Result<(), String> {
     if crate::play::larp_running() {
         return Err("el juego está abierto: ciérralo antes de cambiar de versión".into());
@@ -210,5 +242,25 @@ mod tests {
     fn folder_names_are_safe() {
         let f = folder_name("Mi versión: agua + 32 MB!");
         assert!(f.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{f}");
+    }
+
+    #[test]
+    fn add_refuses_duplicates_and_rename_keeps_the_exe() {
+        let root = std::env::temp_dir().join(format!("larp-launcher-add-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("mio.exe");
+        fs::write(&exe, b"build a mano").unwrap();
+        let v = add(&root, &exe, "Mi build", "prueba").unwrap();
+        assert!(add(&root, &exe, "Otra", "").unwrap_err().contains("Mi build"));
+        assert!(add(&root, &root.join("nada.exe"), "x", "").is_err());
+        let r = rename(&v, "  Nuevo nombre ", "otra cosa").unwrap();
+        let listed = list(&root);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].info.nombre, "Nuevo nombre");
+        assert_eq!(listed[0].info.descripcion, "otra cosa");
+        assert_eq!(listed[0].info.sha256, v.info.sha256);
+        assert!(rename(&r, " ", "").is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

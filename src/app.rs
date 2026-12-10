@@ -34,6 +34,7 @@ enum Page {
     Notas,
     /// Una versión de la lista, por su lugar en `App::versions`.
     Lanzar(usize),
+    Anadir,
     Versiones,
     Partidas,
     Mods,
@@ -43,7 +44,7 @@ enum Page {
     Diagnostico,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.3.0";
+pub const LAUNCHER_VERSION: &str = "v0.4.0";
 
 pub struct App {
     root: PathBuf,
@@ -64,6 +65,12 @@ pub struct App {
     build_rx: Option<mpsc::Receiver<build::Info>>,
     backups: Option<Vec<saves::Backup>>,
     confirm_restore: Option<PathBuf>,
+    add_path: String,
+    add_name: String,
+    add_desc: String,
+    editing: Option<PathBuf>,
+    edit_name: String,
+    edit_desc: String,
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -104,6 +111,12 @@ impl App {
             build_rx: None,
             backups: None,
             confirm_restore: None,
+            add_path: String::new(),
+            add_name: String::new(),
+            add_desc: String::new(),
+            editing: None,
+            edit_name: String::new(),
+            edit_desc: String::new(),
         };
         if !app.root.join("bin").join("launch.ps1").is_file() {
             app.say(false, format!("No encuentro bin\\launch.ps1 en {}", app.root.display()));
@@ -119,6 +132,7 @@ impl App {
             Some("build") => Page::Build,
             Some("diagnostico") => Page::Diagnostico,
             Some("notas") => Page::Notas,
+            Some("anadir") => Page::Anadir,
             Some("partidas") => Page::Partidas,
             Some("mods") => Page::Mods,
             Some("carpetas") => Page::Carpetas,
@@ -194,6 +208,7 @@ impl App {
     fn open_page(&mut self, page: Page) {
         self.page = page;
         self.confirm_delete = None;
+        self.editing = None;
         match page {
             Page::Ajustes => self.settings = None,
             Page::Diagnostico => self.sessions = None,
@@ -246,10 +261,11 @@ impl App {
             .iter()
             .map(|v| (v.info.nombre.clone(), self.active_hash.as_deref() == Some(v.info.sha256.as_str())))
             .collect();
-        for (i, (name, active)) in names.iter().enumerate().take(4) {
+        for (i, (name, active)) in names.iter().enumerate() {
             let label = if *active { format!("● {name}") } else { name.clone() };
             self.nav(ui, Page::Lanzar(i), "", &label, true);
         }
+        self.nav(ui, Page::Anadir, "", "➕ Añadir build", true);
         self.nav(ui, Page::Versiones, "🗂", "Todas las versiones", false);
         Self::group(ui, "TU JUEGO");
         self.nav(ui, Page::Partidas, "💾", "Partidas", false);
@@ -704,6 +720,15 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.4.0",
+                &[
+                    "Nuevo: «Añadir build» en Lanzar. Elige cualquier .exe (con el explorador, pegando la ruta o con los atajos a tu código y a la instalación CNF), ponle nombre y descripción.",
+                    "Cada versión se puede editar (nombre y descripción), abrir su carpeta o borrar desde su página.",
+                    "Lanzar muestra todas tus versiones, no solo las cuatro primeras.",
+                    "Si el exe ya estaba guardado, te dice con qué nombre en vez de duplicarlo.",
+                ],
+            ),
+            (
                 "v0.3.0",
                 &[
                     "Menú agrupado: «Lanzar» muestra tus versiones; cada una tiene su página con «Jugar con esta versión».",
@@ -742,6 +767,75 @@ impl App {
                 }
             });
             ui.add_space(8.0);
+        }
+    }
+
+    // ---------------------------------------------------------------- Añadir build
+
+    fn page_anadir(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "Añadir build", "Guarda cualquier larp.exe como versión: una descargada, una compilada a mano o la de otra carpeta.");
+        let mut add = false;
+        theme::card(ui, |ui| {
+            ui.label(RichText::new("ARCHIVO").size(12.0).color(MUTED).strong());
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.add_path).hint_text("Ruta del .exe").desired_width(ui.available_width() - 130.0));
+                if ui.button("📂  Buscar…").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Programa", &["exe"]).set_title("Elige el larp.exe").pick_file() {
+                        self.add_path = f.display().to_string();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Atajos:").size(12.5).color(MUTED));
+                let own = PathBuf::from(build::REPO).join("target").join("release").join("larp.exe");
+                if ui.add_enabled(own.is_file(), egui::Button::new("Mi código (target\\release)")).on_hover_text(own.display().to_string()).clicked() {
+                    self.add_path = own.display().to_string();
+                }
+                let cnf = PathBuf::from(r"C:\Users\samue\AppData\Local\CNF-Larp-Community\bin\larp.exe");
+                if ui.add_enabled(cnf.is_file(), egui::Button::new("Instalación CNF")).on_hover_text(cnf.display().to_string()).clicked() {
+                    self.add_path = cnf.display().to_string();
+                }
+            });
+            let path = PathBuf::from(self.add_path.trim().trim_matches('"'));
+            if !self.add_path.trim().is_empty() {
+                match std::fs::metadata(&path) {
+                    Ok(m) if m.is_file() => {
+                        let when = m.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+                        ui.label(RichText::new(format!("✔ {:.1} MB · modificado {when}", m.len() as f64 / 1048576.0)).size(12.5).color(GOOD));
+                    }
+                    _ => {
+                        ui.label(RichText::new("✖ No encuentro ese archivo").size(12.5).color(BAD));
+                    }
+                }
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new("NOMBRE").size(12.0).color(MUTED).strong());
+            ui.add(egui::TextEdit::singleline(&mut self.add_name).hint_text("Por ejemplo: Oficial rc.4").desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(RichText::new("DESCRIPCIÓN (opcional)").size(12.0).color(MUTED).strong());
+            ui.add(egui::TextEdit::multiline(&mut self.add_desc).hint_text("Qué lleva, de dónde sale…").desired_rows(3).desired_width(f32::INFINITY));
+            ui.add_space(12.0);
+            let ready = path.is_file() && !self.add_name.trim().is_empty();
+            if ui.add_enabled(ready, theme::primary("➕  Añadir a mis versiones", 16.0)).clicked() {
+                add = true;
+            }
+            ui.label(RichText::new("Se guarda una copia del exe: puedes borrar o mover el original después. No se activa sola.").size(12.5).color(MUTED));
+        });
+        if add {
+            let path = PathBuf::from(self.add_path.trim().trim_matches('"'));
+            match versions::add(&self.root, &path, &self.add_name, &self.add_desc) {
+                Ok(v) => {
+                    self.say(true, format!("Añadida «{}». Está en Lanzar.", v.info.nombre));
+                    self.add_path.clear();
+                    self.add_name.clear();
+                    self.add_desc.clear();
+                    self.refresh();
+                    if let Some(j) = self.versions.iter().position(|x| x.dir == v.dir) {
+                        self.open_page(Page::Lanzar(j));
+                    }
+                }
+                Err(e) => self.say(false, format!("No se pudo añadir: {e}")),
+            }
         }
     }
 
@@ -796,6 +890,74 @@ impl App {
         };
         let active = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
         theme::title(ui, &v.info.nombre, &format!("Guardada el {}", v.info.fecha));
+        if self.editing.as_ref() == Some(&v.dir) {
+            let mut done = None;
+            theme::card(ui, |ui| {
+                theme::section(ui, "Editar versión");
+                ui.label(RichText::new("Nombre").size(12.5).color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.edit_name).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Descripción").size(12.5).color(MUTED));
+                ui.add(egui::TextEdit::multiline(&mut self.edit_desc).desired_rows(3).desired_width(f32::INFINITY));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary("💾  Guardar", 15.0)).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+            match done {
+                Some(true) => {
+                    match versions::rename(&v, &self.edit_name, &self.edit_desc) {
+                        Ok(n) => {
+                            self.say(true, format!("Guardado: «{}».", n.info.nombre));
+                            self.editing = None;
+                        }
+                        Err(e) => self.say(false, format!("No se pudo guardar: {e}")),
+                    }
+                    self.refresh();
+                    if let Some(j) = self.versions.iter().position(|x| x.dir == v.dir) {
+                        self.page = Page::Lanzar(j);
+                    }
+                }
+                Some(false) => self.editing = None,
+                None => {}
+            }
+            ui.add_space(10.0);
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("✏  Editar nombre y descripción").clicked() {
+                    self.editing = Some(v.dir.clone());
+                    self.edit_name = v.info.nombre.clone();
+                    self.edit_desc = v.info.descripcion.clone();
+                }
+                if ui.button("📁  Abrir su carpeta").clicked() {
+                    play::open_folder(&v.dir);
+                }
+                if !active {
+                    if self.confirm_delete.as_ref() == Some(&v.dir) {
+                        if ui.button(RichText::new("¿Seguro? Borrar").color(BAD)).clicked() {
+                            self.confirm_delete = None;
+                            match versions::delete(&self.root, &v) {
+                                Ok(()) => self.say(true, format!("Borrada «{}».", v.info.nombre)),
+                                Err(e) => self.say(false, format!("No se pudo borrar: {e}")),
+                            }
+                            self.refresh();
+                            self.page = Page::Versiones;
+                        }
+                    } else if ui.button("🗑  Borrar").clicked() {
+                        self.confirm_delete = Some(v.dir.clone());
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if self.page != Page::Lanzar(i) && self.page == Page::Versiones {
+            return;
+        }
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 if active {
@@ -1063,6 +1225,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
                     Page::Inicio => self.page_inicio(ui),
                     Page::Notas => self.page_notas(ui),
+                    Page::Anadir => self.page_anadir(ui),
                     Page::Lanzar(i) => self.page_lanzar(ui, i),
                     Page::Partidas => self.page_partidas(ui),
                     Page::Mods => self.page_mods(ui),
