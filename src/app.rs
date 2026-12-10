@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::build;
 use crate::diag::{self, Session};
 use crate::play::{self, Consola};
-use crate::oficial::{self, Release};
+use crate::oficial::{self, Fuente, Release};
 use crate::saves;
 use crate::settings::{self, GameSettings};
 use crate::theme::{self, ACCENT, BAD, GOOD, LINE, MUTED, WARN};
@@ -24,6 +24,31 @@ struct Config {
     /// Instalar sola cada versión oficial nueva al abrir el launcher.
     #[serde(default = "si")]
     auto_oficial: bool,
+    /// Lo mismo con nuestra build (el fork).
+    #[serde(default = "si")]
+    auto_mia: bool,
+}
+
+/// Una fuente de versiones en GitHub y lo que se sabe de ella.
+struct Canal {
+    fuente: Fuente,
+    rx: Option<mpsc::Receiver<oficial::Msg>>,
+    /// Si la consulta en curso instalará la versión nueva que encuentre.
+    instala: bool,
+    latest: Option<Result<Release, String>>,
+    progress: Option<String>,
+}
+
+impl Canal {
+    fn new(fuente: Fuente) -> Self {
+        Canal { fuente, rx: None, instala: false, latest: None, progress: None }
+    }
+    fn titulo(&self) -> &'static str {
+        match self.fuente {
+            Fuente::Oficial => "Larp original",
+            Fuente::Mia => "Nuestra build",
+        }
+    }
 }
 
 fn si() -> bool {
@@ -32,7 +57,7 @@ fn si() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { consola: Consola::SeriesS, auto_oficial: true }
+        Config { consola: Consola::SeriesS, auto_oficial: true, auto_mia: true }
     }
 }
 
@@ -41,7 +66,8 @@ enum Page {
     Inicio,
     Notas,
     /// Una versión de la lista, por su lugar en `App::versions`.
-    Oficial,
+    /// 0 = Larp original, 1 = Nuestra build.
+    Canal(usize),
     Lanzar(usize),
     Anadir,
     Versiones,
@@ -53,7 +79,7 @@ enum Page {
     Diagnostico,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.5.0";
+pub const LAUNCHER_VERSION: &str = "v0.6.0";
 
 pub struct App {
     root: PathBuf,
@@ -80,9 +106,7 @@ pub struct App {
     editing: Option<PathBuf>,
     edit_name: String,
     edit_desc: String,
-    oficial_rx: Option<mpsc::Receiver<oficial::Msg>>,
-    oficial_latest: Option<Result<Release, String>>,
-    oficial_progress: Option<String>,
+    canales: [Canal; 2],
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -129,9 +153,7 @@ impl App {
             editing: None,
             edit_name: String::new(),
             edit_desc: String::new(),
-            oficial_rx: None,
-            oficial_latest: None,
-            oficial_progress: None,
+            canales: [Canal::new(Fuente::Oficial), Canal::new(Fuente::Mia)],
         };
         if !app.root.join("bin").join("launch.ps1").is_file() {
             app.say(false, format!("No encuentro bin\\launch.ps1 en {}", app.root.display()));
@@ -141,7 +163,8 @@ impl App {
             }
         }
         app.refresh();
-        app.check_oficial(app.config.auto_oficial);
+        app.check_canal(0, app.config.auto_oficial);
+        app.check_canal(1, app.config.auto_mia);
         let start = match page {
             Some("versiones") => Page::Versiones,
             Some("ajustes") => Page::Ajustes,
@@ -149,7 +172,8 @@ impl App {
             Some("diagnostico") => Page::Diagnostico,
             Some("notas") => Page::Notas,
             Some("anadir") => Page::Anadir,
-            Some("oficial") => Page::Oficial,
+            Some("oficial") => Page::Canal(0),
+            Some("mia") => Page::Canal(1),
             Some("partidas") => Page::Partidas,
             Some("mods") => Page::Mods,
             Some("carpetas") => Page::Carpetas,
@@ -203,33 +227,36 @@ impl App {
                 self.build_rx = None;
             }
         }
-        let mut msgs = Vec::new();
-        if let Some(rx) = &self.oficial_rx {
-            while let Ok(m) = rx.try_recv() {
-                msgs.push(m);
-            }
-        }
-        for m in msgs {
-            match m {
-                oficial::Msg::Latest(r) => {
-                    if let Err(e) = &r {
-                        self.say(false, format!("Larp original: {e}"));
-                    }
-                    self.oficial_latest = Some(r);
-                    if !self.config.auto_oficial || !self.oficial_nueva() {
-                        self.oficial_rx = None;
-                        self.oficial_progress = None;
-                    }
+        for i in 0..2 {
+            let mut msgs = Vec::new();
+            if let Some(rx) = &self.canales[i].rx {
+                while let Ok(m) = rx.try_recv() {
+                    msgs.push(m);
                 }
-                oficial::Msg::Progress(t) => self.oficial_progress = Some(t),
-                oficial::Msg::Installed(r) => {
-                    self.oficial_rx = None;
-                    self.oficial_progress = None;
-                    match r {
-                        Ok(v) => self.say(true, format!("Instalada «{}». Está en Lanzar.", v.info.nombre)),
-                        Err(e) => self.say(false, format!("No se pudo instalar la oficial: {e}")),
+            }
+            for m in msgs {
+                let titulo = self.canales[i].titulo();
+                match m {
+                    oficial::Msg::Latest(r) => {
+                        if let Err(e) = &r {
+                            self.say(false, format!("{titulo}: {e}"));
+                        }
+                        self.canales[i].latest = Some(r);
+                        if !self.canales[i].instala || !self.canal_nueva(i) {
+                            self.canales[i].rx = None;
+                            self.canales[i].progress = None;
+                        }
                     }
-                    self.refresh();
+                    oficial::Msg::Progress(t) => self.canales[i].progress = Some(t),
+                    oficial::Msg::Installed(r) => {
+                        self.canales[i].rx = None;
+                        self.canales[i].progress = None;
+                        match r {
+                            Ok(v) => self.say(true, format!("Instalada «{}». Está en Lanzar.", v.info.nombre)),
+                            Err(e) => self.say(false, format!("{titulo}: no se pudo instalar: {e}")),
+                        }
+                        self.refresh();
+                    }
                 }
             }
         }
@@ -309,9 +336,12 @@ impl App {
         self.nav(ui, Page::Inicio, "🏠", "Inicio", false);
         self.nav(ui, Page::Notas, "📰", "Notas de la versión", false);
         Self::group(ui, "LANZAR");
-        let nueva = self.oficial_nueva();
-        let label = if self.oficial_progress.is_some() { "⭐ Larp original  ⏳" } else if nueva { "⭐ Larp original  🆕" } else { "⭐ Larp original" };
-        self.nav(ui, Page::Oficial, "", label, true);
+        for (i, icon) in [(0, "⭐"), (1, "🛠")] {
+            let c = &self.canales[i];
+            let mark = if c.progress.is_some() { "  ⏳" } else if self.canal_nueva(i) { "  🆕" } else { "" };
+            let label = format!("{icon} {}{mark}", c.titulo());
+            self.nav(ui, Page::Canal(i), "", &label, true);
+        }
         let names: Vec<(String, bool)> = self
             .versions
             .iter()
@@ -779,6 +809,15 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.6.0",
+                &[
+                    "Nuevo: «Nuestra build» en Lanzar, con las versiones publicadas en tu fork github.com/SamHDQ/larp.",
+                    "Mismos botones que el original: GitHub, Actualizar, Instalar y Notas; y también se instala sola al abrir el launcher.",
+                    "actualizar.cmd publica cada build nueva en el fork (rama mi-version + larp.exe con su huella).",
+                    "Arreglado: «Actualizar» con la instalación automática desactivada no terminaba de instalar.",
+                ],
+            ),
+            (
                 "v0.5.0",
                 &[
                     "Nuevo: «Larp original» en Lanzar, con la última versión oficial para Windows NVIDIA.",
@@ -838,21 +877,23 @@ impl App {
         }
     }
 
-    // ---------------------------------------------------------------- Larp original
+    // ---------------------------------------------------------------- Larp original / Nuestra build
 
-    /// Busca la última oficial; con `install_new`, la instala si no la tienes.
-    fn check_oficial(&mut self, install_new: bool) {
-        if self.oficial_rx.is_some() {
+    /// Busca la última de la fuente `i`; con `install_new`, la instala si no la tienes.
+    fn check_canal(&mut self, i: usize, install_new: bool) {
+        if self.canales[i].rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        oficial::check(self.root.clone(), install_new, tx);
-        self.oficial_rx = Some(rx);
-        self.oficial_progress = Some(if install_new { "Buscando versión nueva…".into() } else { "Consultando GitHub…".into() });
+        oficial::check(self.root.clone(), self.canales[i].fuente, install_new, tx);
+        let c = &mut self.canales[i];
+        c.rx = Some(rx);
+        c.instala = install_new;
+        c.progress = Some(if install_new { "Buscando versión nueva…".into() } else { "Consultando GitHub…".into() });
     }
 
-    fn install_oficial(&mut self, r: Release) {
-        if self.oficial_rx.is_some() {
+    fn install_canal(&mut self, i: usize, r: Release) {
+        if self.canales[i].rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -861,61 +902,81 @@ impl App {
             let out = oficial::install(&root, &r, &tx);
             let _ = tx.send(oficial::Msg::Installed(out));
         });
-        self.oficial_rx = Some(rx);
-        self.oficial_progress = Some("Empezando la descarga…".into());
+        let c = &mut self.canales[i];
+        c.rx = Some(rx);
+        c.instala = true;
+        c.progress = Some("Empezando la descarga…".into());
     }
 
-    /// Hay una oficial más nueva que no tienes instalada.
-    fn oficial_nueva(&self) -> bool {
-        match &self.oficial_latest {
+    /// La fuente `i` tiene una versión más nueva que no tienes instalada.
+    fn canal_nueva(&self, i: usize) -> bool {
+        match &self.canales[i].latest {
             Some(Ok(r)) => !self.versions.iter().any(|v| v.info.oficial.as_deref() == Some(r.tag.as_str())),
             _ => false,
         }
     }
 
-    fn page_oficial(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Larp original", "La versión oficial de LarpCity para Windows NVIDIA, tal cual la publican en GitHub.");
-        let busy = self.oficial_progress.clone();
-        let latest = self.oficial_latest.clone();
+    fn page_canal(&mut self, ui: &mut egui::Ui, i: usize) {
+        let fuente = self.canales[i].fuente;
+        let (title, sub, label_last, label_mine, auto_text) = match fuente {
+            Fuente::Oficial => (
+                "Larp original",
+                "La versión oficial de LarpCity para Windows NVIDIA, tal cual la publican en GitHub.",
+                "ÚLTIMA VERSIÓN OFICIAL",
+                "Oficiales instaladas",
+                "Instalar sola cada versión oficial nueva al abrir el launcher",
+            ),
+            Fuente::Mia => (
+                "Nuestra build",
+                "Tu versión del emulador, publicada en tu fork de GitHub: lo último oficial más nuestros arreglos.",
+                "ÚLTIMA VERSIÓN PUBLICADA",
+                "Builds nuestras instaladas",
+                "Instalar sola cada build nuestra nueva al abrir el launcher",
+            ),
+        };
+        theme::title(ui, title, sub);
+        let busy = self.canales[i].progress.clone();
+        let latest = self.canales[i].latest.clone();
         let installed_latest = match &latest {
             Some(Ok(r)) => self.versions.iter().position(|v| v.info.oficial.as_deref() == Some(r.tag.as_str())),
             _ => None,
         };
         theme::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("ÚLTIMA VERSIÓN OFICIAL").size(12.0).color(MUTED).strong());
-                    match &latest {
-                        Some(Ok(r)) => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&r.tag).size(22.0).strong());
-                                if r.prueba {
-                                    theme::chip(ui, "de prueba", WARN);
-                                }
-                                if installed_latest.is_some() {
-                                    theme::chip(ui, "INSTALADA", GOOD);
-                                } else {
-                                    theme::chip(ui, "NUEVA", ACCENT);
-                                }
-                            });
-                            ui.label(RichText::new(format!("{} · publicada {}", r.nombre, r.fecha)).color(MUTED));
+            ui.label(RichText::new(label_last).size(12.0).color(MUTED).strong());
+            match &latest {
+                Some(Ok(r)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&r.tag).size(22.0).strong());
+                        if r.prueba {
+                            theme::chip(ui, "de prueba", WARN);
                         }
-                        Some(Err(e)) => {
-                            ui.label(RichText::new(format!("No pude consultar GitHub: {e}")).color(BAD));
+                        if installed_latest.is_some() {
+                            theme::chip(ui, "INSTALADA", GOOD);
+                        } else {
+                            theme::chip(ui, "NUEVA", ACCENT);
                         }
-                        None => {
-                            ui.label(RichText::new("Consultando…").color(MUTED));
-                        }
-                    }
-                });
-            });
+                    });
+                    ui.label(RichText::new(format!("{} · publicada {}", r.nombre, r.fecha)).color(MUTED));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("No pude consultar GitHub: {e}")).color(BAD));
+                }
+                None => {
+                    ui.label(RichText::new("Consultando…").color(MUTED));
+                }
+            }
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("🐙  GitHub").strong())).on_hover_text(oficial::REPO_URL).clicked() {
-                    oficial::open_url(oficial::REPO_URL);
+                let url = fuente.url();
+                if ui.add(egui::Button::new(RichText::new("🐙  GitHub").strong())).on_hover_text(&url).clicked() {
+                    oficial::open_url(&url);
                 }
-                if ui.add_enabled(busy.is_none(), egui::Button::new("🔄  Actualizar")).on_hover_text("Busca si hay una versión nueva y, si la hay, la instala").clicked() {
-                    self.check_oficial(true);
+                if ui
+                    .add_enabled(busy.is_none(), egui::Button::new("🔄  Actualizar"))
+                    .on_hover_text("Busca si hay una versión nueva y, si la hay, la instala")
+                    .clicked()
+                {
+                    self.check_canal(i, true);
                 }
                 match (&latest, installed_latest) {
                     (Some(Ok(_)), Some(j)) => {
@@ -925,7 +986,7 @@ impl App {
                     }
                     (Some(Ok(r)), None) => {
                         if ui.add_enabled(busy.is_none(), theme::primary("⬇  Instalar", 15.0)).clicked() {
-                            self.install_oficial(r.clone());
+                            self.install_canal(i, r.clone());
                         }
                     }
                     _ => {
@@ -946,25 +1007,28 @@ impl App {
                 });
             }
             ui.add_space(10.0);
-            let before = self.config.auto_oficial;
-            ui.checkbox(&mut self.config.auto_oficial, "Instalar sola cada versión nueva al abrir el launcher");
-            if self.config.auto_oficial != before {
+            let auto = if i == 0 { &mut self.config.auto_oficial } else { &mut self.config.auto_mia };
+            if ui.checkbox(auto, auto_text).changed() {
                 self.save_config();
             }
-            ui.label(
-                RichText::new(
-                    "Instalar descarga el paquete oficial (unos 18 MB), comprueba sus huellas SHA-256 con las publicadas \
-                     y lo guarda como una versión más. No cambia la versión con la que juegas hasta que tú la elijas.",
-                )
-                .size(12.5)
-                .color(MUTED),
-            );
+            let help = match fuente {
+                Fuente::Oficial => "Instalar descarga el paquete oficial (unos 18 MB), comprueba sus huellas SHA-256 con las publicadas \
+                                    y lo guarda como una versión más. No cambia la versión con la que juegas hasta que tú la elijas.",
+                Fuente::Mia => "Cada vez que «Actualizar y compilar» (en Build propia) sale bien, la build se publica en tu fork y \
+                                aparece aquí. Instalar la descarga (unos 18 MB), comprueba su huella y la guarda como una versión más.",
+            };
+            ui.label(RichText::new(help).size(12.5).color(MUTED));
         });
         ui.add_space(10.0);
-        let mine: Vec<(usize, Version)> =
-            self.versions.iter().cloned().enumerate().filter(|(_, v)| v.info.oficial.is_some()).collect();
+        let mine: Vec<(usize, Version)> = self
+            .versions
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, v)| v.info.oficial.as_deref().is_some_and(|t| fuente.matches(t)))
+            .collect();
         theme::card(ui, |ui| {
-            theme::section(ui, "Oficiales instaladas");
+            theme::section(ui, label_mine);
             if mine.is_empty() {
                 ui.label(RichText::new("Ninguna todavía.").color(MUTED));
             }
@@ -975,7 +1039,7 @@ impl App {
                     if active {
                         theme::chip(ui, "ACTIVA", GOOD);
                     }
-                    ui.label(RichText::new(&v.info.fecha).size(12.5).color(MUTED));
+                    ui.label(RichText::new(v.info.oficial.clone().unwrap_or_default()).size(12.5).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Abrir").clicked() {
                             self.open_page(Page::Lanzar(*j));
@@ -1442,7 +1506,7 @@ impl eframe::App for App {
                     Page::Inicio => self.page_inicio(ui),
                     Page::Notas => self.page_notas(ui),
                     Page::Anadir => self.page_anadir(ui),
-                    Page::Oficial => self.page_oficial(ui),
+                    Page::Canal(i) => self.page_canal(ui, i),
                     Page::Lanzar(i) => self.page_lanzar(ui, i),
                     Page::Partidas => self.page_partidas(ui),
                     Page::Mods => self.page_mods(ui),

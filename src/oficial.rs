@@ -1,5 +1,6 @@
-//! El Larp oficial: busca en GitHub la última versión para NVIDIA, la descarga, comprueba sus
-//! huellas SHA-256 y la guarda como una versión más. Usa curl.exe y tar.exe, que trae Windows.
+//! Versiones publicadas en GitHub: el Larp oficial (larpcity/larp) y nuestra build (el fork
+//! SamHDQ/larp). Busca la última, la descarga, comprueba sus huellas SHA-256 y la guarda como una
+//! versión más. Usa curl.exe y tar.exe, que trae Windows.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -8,8 +9,38 @@ use std::sync::mpsc::Sender;
 
 use crate::versions::{self, Version};
 
-pub const REPO_URL: &str = "https://github.com/larpcity/larp";
-const API: &str = "https://api.github.com/repos/larpcity/larp/releases?per_page=30";
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fuente {
+    /// larpcity/larp: el paquete -UPDATE.zip de Windows NVIDIA.
+    Oficial,
+    /// SamHDQ/larp: larp.exe suelto, etiquetas `mi-…` (las publica actualizar.cmd).
+    Mia,
+}
+
+impl Fuente {
+    pub fn repo(self) -> &'static str {
+        match self {
+            Fuente::Oficial => "larpcity/larp",
+            Fuente::Mia => "SamHDQ/larp",
+        }
+    }
+    pub fn url(self) -> String {
+        format!("https://github.com/{}", self.repo())
+    }
+    /// ¿Es de esta fuente una versión con esta etiqueta?
+    pub fn matches(self, tag: &str) -> bool {
+        match self {
+            Fuente::Oficial => is_nvidia_tag(tag),
+            Fuente::Mia => tag.starts_with("mi-"),
+        }
+    }
+    fn asset(self, name: &str) -> bool {
+        match self {
+            Fuente::Oficial => name.ends_with("-UPDATE.zip"),
+            Fuente::Mia => name == "larp.exe",
+        }
+    }
+}
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug)]
@@ -18,6 +49,7 @@ pub struct Release {
     pub nombre: String,
     pub fecha: String,
     pub prueba: bool,
+    pub fuente: Fuente,
     pub zip_url: String,
     pub zip_name: String,
     pub sums_url: String,
@@ -70,16 +102,17 @@ fn curl(url: &str, out: &Path) -> Result<(), String> {
     if o.status.success() { Ok(()) } else { Err(format!("falló la descarga: {}", String::from_utf8_lossy(&o.stderr).trim())) }
 }
 
-pub fn latest() -> Result<Release, String> {
+pub fn latest(fuente: Fuente) -> Result<Release, String> {
     let tmp = std::env::temp_dir().join(format!("larp-launcher-releases-{}.json", std::process::id()));
-    curl(API, &tmp).map_err(|e| format!("no pude consultar GitHub: {e}"))?;
+    let api = format!("https://api.github.com/repos/{}/releases?per_page=30", fuente.repo());
+    curl(&api, &tmp).map_err(|e| format!("no pude consultar GitHub: {e}"))?;
     let text = std::fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
     let list: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("respuesta rara de GitHub: {e}"))?;
     let items = list.as_array().ok_or("respuesta rara de GitHub (¿límite de consultas?)")?;
     for r in items {
         let tag = r["tag_name"].as_str().unwrap_or("");
-        if !is_nvidia_tag(tag) || r["draft"].as_bool() == Some(true) {
+        if !fuente.matches(tag) || r["draft"].as_bool() == Some(true) {
             continue;
         }
         let assets = r["assets"].as_array().cloned().unwrap_or_default();
@@ -89,25 +122,34 @@ pub fn latest() -> Result<Release, String> {
             })
         };
         let (Some((zip_name, zip_url)), Some((_, sums_url))) =
-            (find(&|n| n.ends_with("-UPDATE.zip")), find(&|n| n == "SHA256SUMS.txt"))
+            (find(&|n| fuente.asset(n)), find(&|n| n == "SHA256SUMS.txt"))
         else {
             continue;
         };
         return Ok(Release {
             tag: tag.into(),
             nombre: r["name"].as_str().unwrap_or(tag).into(),
-            fecha: r["published_at"].as_str().unwrap_or("").replace('T', " ").chars().take(16).collect(),
+            fecha: r["published_at"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_default(),
             prueba: r["prerelease"].as_bool().unwrap_or(false),
+            fuente,
             zip_url,
             zip_name,
             sums_url,
-            page_url: r["html_url"].as_str().unwrap_or(REPO_URL).into(),
+            page_url: r["html_url"].as_str().map(String::from).unwrap_or_else(|| fuente.url()),
         });
     }
-    Err("no encontré ninguna versión para Windows NVIDIA".into())
+    Err(match fuente {
+        Fuente::Oficial => "no encontré ninguna versión para Windows NVIDIA".into(),
+        Fuente::Mia => "todavía no hay ninguna versión publicada en tu fork".into(),
+    })
 }
 
 pub fn installed(root: &Path, tag: &str) -> Option<Version> {
+    // (las etiquetas de las dos fuentes no se pisan: `v…` y `mi-…`)
     versions::list(root).into_iter().find(|v| v.info.oficial.as_deref() == Some(tag))
 }
 
@@ -132,6 +174,11 @@ pub fn install(root: &Path, r: &Release, tx: &Sender<Msg>) -> Result<Version, St
         let _ = std::fs::remove_dir_all(&work);
         return Err("la huella del paquete no coincide: descarga dañada o cambiada; no se instala".into());
     }
+    if r.fuente == Fuente::Mia {
+        let commit = r.tag.rsplit('-').next().unwrap_or("");
+        let desc = format!("{} · publicada {} · descargada de tu fork y comprobada", r.nombre, r.fecha);
+        return finish(root, &zip, &format!("Nuestra build {commit}"), &desc, r, &work);
+    }
     let _ = tx.send(Msg::Progress("Descomprimiendo…".into()));
     let pkg = work.join("paquete");
     std::fs::create_dir_all(&pkg).map_err(|e| e.to_string())?;
@@ -154,19 +201,25 @@ pub fn install(root: &Path, r: &Release, tx: &Sender<Msg>) -> Result<Version, St
         }
     }
     let desc = format!("{} · publicada {} · descargada de GitHub y comprobada", r.nombre, r.fecha);
-    let mut v = versions::save(root, &exe, &format!("Oficial {}", r.tag), &desc, None)?;
+    finish(root, &exe, &format!("Oficial {}", r.tag), &desc, r, &work)
+}
+
+/// Guarda `exe` como versión, marcada con la etiqueta de `r`, y limpia `work`. Si ese mismo exe ya
+/// estaba guardado (por ejemplo, el que compilaste tú), solo le pone la etiqueta.
+fn finish(root: &Path, exe: &Path, nombre: &str, desc: &str, r: &Release, work: &Path) -> Result<Version, String> {
+    let mut v = versions::save(root, exe, nombre, desc, None)?;
     v.info.oficial = Some(r.tag.clone());
     let json = serde_json::to_string_pretty(&v.info).map_err(|e| e.to_string())?;
     std::fs::write(v.dir.join("info.json"), json).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(work);
     let _ = std::fs::remove_dir(work.parent().unwrap()); // `_descargas`, si quedó vacía
     Ok(v)
 }
 
 /// En segundo plano: busca la última y, si `install_new` y no está, la instala.
-pub fn check(root: PathBuf, install_new: bool, tx: Sender<Msg>) {
+pub fn check(root: PathBuf, fuente: Fuente, install_new: bool, tx: Sender<Msg>) {
     std::thread::spawn(move || {
-        let r = latest();
+        let r = latest(fuente);
         let _ = tx.send(Msg::Latest(r.clone()));
         if let Ok(r) = r {
             if install_new && installed(&root, &r.tag).is_none() {
@@ -193,6 +246,15 @@ mod tests {
         for t in ["v1.3.1-amd-rc.3", "v1.3.1-arc-rc.3", "v1.3.1-linux-rc.3", "v1.3.1-rc.3-test1", "1.3.1", "v1.3", "v1.3.1-rc."] {
             assert!(!is_nvidia_tag(t), "{t}");
         }
+    }
+
+    #[test]
+    fn each_source_takes_only_its_tags() {
+        assert!(Fuente::Mia.matches("mi-2026.12.10-4c55610"));
+        assert!(!Fuente::Mia.matches("v1.3.1-rc.3"));
+        assert!(!Fuente::Oficial.matches("mi-2026.12.10-4c55610"));
+        assert!(Fuente::Mia.asset("larp.exe") && !Fuente::Mia.asset("x-UPDATE.zip"));
+        assert!(Fuente::Oficial.asset("larp-v1.3.1-rc.3-windows-UPDATE.zip") && !Fuente::Oficial.asset("larp.exe"));
     }
 
     #[test]
