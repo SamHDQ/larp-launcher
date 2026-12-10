@@ -1786,6 +1786,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-instalador"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "hex",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "larp-launcher"
 version = "0.1.0"
 dependencies = [

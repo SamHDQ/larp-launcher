@@ -86,12 +86,12 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-fn system32(exe: &str) -> PathBuf {
+pub fn system32(exe: &str) -> PathBuf {
     let win = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     Path::new(&win).join("System32").join(exe)
 }
 
-fn curl(url: &str, out: &Path) -> Result<(), String> {
+pub fn curl(url: &str, out: &Path) -> Result<(), String> {
     let o = Command::new(system32("curl.exe"))
         .args(["-sSfL", "--retry", "2", "-H", "User-Agent: larp-launcher", "-o"])
         .arg(out)
@@ -147,6 +147,14 @@ pub fn latest(fuente: Fuente) -> Result<Release, String> {
         Fuente::Oficial => "no encontré ninguna versión para Windows NVIDIA".into(),
         Fuente::Mia => "todavía no hay ninguna versión publicada en tu fork".into(),
     })
+}
+
+#[allow(dead_code)] // lo usa el instalador
+/// Marca `v` como la versión publicada con la etiqueta `tag` (su info.json).
+pub fn marcar(v: &mut Version, tag: &str) -> Result<(), String> {
+    v.info.oficial = Some(tag.to_string());
+    let json = serde_json::to_string_pretty(&v.info).map_err(|e| e.to_string())?;
+    std::fs::write(v.dir.join("info.json"), json).map_err(|e| e.to_string())
 }
 
 pub fn installed(root: &Path, tag: &str) -> Option<Version> {
