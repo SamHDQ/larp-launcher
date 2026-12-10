@@ -1877,13 +1877,15 @@ fn rojo(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
 
 /// Una fila: nombre y ruta a la izquierda, lo que añada `derecha` a la derecha.
 fn fila(ui: &mut egui::Ui, nombre: &str, ruta: &str, derecha: impl FnOnce(&mut egui::Ui)) {
+    // El ancho sin el margen y el borde del marco, para que no se salga de la tarjeta.
+    let w = ui.available_width() - 30.0;
     egui::Frame::new()
         .fill(theme::CARD_HI)
         .stroke(Stroke::new(1.0, LINE))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(w);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - 260.0);
@@ -2113,13 +2115,14 @@ impl App {
             }
 
             // Carpetas personalizadas.
+            let w = ui.available_width() - 30.0;
             egui::Frame::new()
                 .fill(theme::CARD_HI)
                 .stroke(Stroke::new(1.0, LINE))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width(w);
                     ui.label(RichText::new("Carpetas personalizadas").size(14.5).strong());
                     ui.add_space(4.0);
                     egui::Grid::new("carpetas_pers").num_columns(4).spacing([10.0, 8.0]).show(ui, |ui| {
@@ -2128,7 +2131,7 @@ impl App {
                             let propia = if i == 0 { self.config.carpeta_versiones.is_some() } else { self.config.carpeta_cache.is_some() };
                             ui.label(RichText::new(nombre).color(MUTED));
                             let mut t = actual.display().to_string();
-                            ui.add_sized([380.0, 28.0], egui::TextEdit::singleline(&mut t).interactive(false)).on_hover_text(actual.display().to_string());
+                            ui.add_sized([320.0, 28.0], egui::TextEdit::singleline(&mut t).interactive(false)).on_hover_text(actual.display().to_string());
                             if ui.add_enabled(libre, egui::Button::new("Examinar…")).clicked() {
                                 if let Some(d) = rfd::FileDialog::new().set_title(nombre).set_directory(&actual).pick_folder() {
                                     self.cambiar_carpeta(i, Some(d.display().to_string()));
