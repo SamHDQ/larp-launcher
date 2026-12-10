@@ -79,7 +79,7 @@ enum Page {
     Diagnostico,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.6.0";
+pub const LAUNCHER_VERSION: &str = "v0.7.0";
 
 pub struct App {
     root: PathBuf,
@@ -96,6 +96,10 @@ pub struct App {
     confirm_delete: Option<PathBuf>,
     settings: Option<Result<GameSettings, String>>,
     sessions: Option<Vec<Session>>,
+    informes: Vec<PathBuf>,
+    diag_sel: usize,
+    /// `--scroll=N`: desplazamiento inicial (para capturas de páginas largas).
+    scroll_inicial: Option<f32>,
     build: Option<build::Info>,
     build_rx: Option<mpsc::Receiver<build::Info>>,
     backups: Option<Vec<saves::Backup>>,
@@ -143,6 +147,9 @@ impl App {
             confirm_delete: None,
             settings: None,
             sessions: None,
+            informes: Vec::new(),
+            diag_sel: 0,
+            scroll_inicial: std::env::args().find_map(|a| a.strip_prefix("--scroll=").and_then(|v| v.parse().ok())),
             build: None,
             build_rx: None,
             backups: None,
@@ -211,7 +218,15 @@ impl App {
 
     fn sessions(&mut self) -> &Vec<Session> {
         if self.sessions.is_none() {
-            self.sessions = Some(diag::sessions(&self.root));
+            let list = diag::sessions(&self.root);
+            // Cada vez que se leen, se reescriben los informes de logs\diagnostico\ (ULTIMO.md, la última).
+            let versions = self.versions.clone();
+            let version_of = |sha: &str| versions.iter().find(|v| v.info.sha256.eq_ignore_ascii_case(sha)).map(|v| v.info.nombre.clone());
+            self.informes = diag::write_reports(&self.root, &list, &version_of);
+            if self.diag_sel >= list.len() {
+                self.diag_sel = 0;
+            }
+            self.sessions = Some(list);
         }
         self.sessions.as_ref().unwrap()
     }
@@ -736,7 +751,7 @@ impl App {
     // ---------------------------------------------------------------- Diagnóstico
 
     fn page_diagnostico(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Diagnóstico", "Cómo fue cada partida, según su log. Para comparar versiones y ajustes.");
+        theme::title(ui, "Diagnóstico", "Cómo fue cada partida, según su log: qué limita, dónde están los tirones y qué se podría mejorar en la build.");
         let sessions = self.sessions().clone();
         if sessions.is_empty() {
             theme::card(ui, |ui| {
@@ -744,41 +759,247 @@ impl App {
             });
             return;
         }
+        // Ancho fijo para todo lo de abajo: si cada gráfica tomara el ancho disponible, crecería un poco
+        // en cada fotograma dentro del scroll.
+        let page_w = ui.available_width();
+        ui.set_max_width(page_w);
+        let chart_w = page_w - 40.0;
+        let sel = self.diag_sel.min(sessions.len() - 1);
+        let s = &sessions[sel];
+        let prev = sessions.get(sel + 1);
+        let version = self
+            .versions
+            .iter()
+            .find(|v| v.info.sha256.eq_ignore_ascii_case(&s.exe_sha))
+            .map(|v| v.info.nombre.clone())
+            .unwrap_or_else(|| format!("commit {}", s.commit));
+
+        // Partida elegida y acciones.
+        ui.horizontal(|ui| {
+            let label = |x: &Session| format!("{} · {:.0} min · {:.1} FPS", x.fecha, x.minutos, x.fps_media.unwrap_or(0.0));
+            egui::ComboBox::from_id_salt("partida").selected_text(label(s)).width(260.0).show_ui(ui, |ui| {
+                for (i, x) in sessions.iter().enumerate() {
+                    ui.selectable_value(&mut self.diag_sel, i, label(x));
+                }
+            });
+            if ui
+                .add(theme::primary("📋  Copiar informe para Claude", 14.0))
+                .on_hover_text("Copia el informe completo: pégamelo en el chat y te digo qué mejorar")
+                .clicked()
+            {
+                let version_of = |sha: &str| self.versions.iter().find(|v| v.info.sha256.eq_ignore_ascii_case(sha)).map(|v| v.info.nombre.clone());
+                ui.ctx().copy_text(diag::informe(s, version_of(&s.exe_sha).as_deref(), prev));
+                self.messages.push((true, "Informe copiado. También está en logs\\diagnostico\\ (ULTIMO.md es el de la última partida).".into()));
+            }
+            if let Some(p) = self.informes.get(sel) {
+                if ui.button("📄  Abrir informe").clicked() {
+                    let _ = std::process::Command::new("notepad").arg(p).spawn();
+                }
+            }
+            if ui.button("📁").on_hover_text("Carpeta de informes").clicked() {
+                play::open_folder(&self.root.join("logs").join("diagnostico"));
+            }
+            if ui.button("🔄").on_hover_text("Volver a leer los logs").clicked() {
+                self.sessions = None;
+            }
+        });
+        ui.label(RichText::new(format!("Versión: {version} · log {}", s.file.display())).size(12.0).color(MUTED));
+        ui.add_space(8.0);
+
+        // Cifras.
         theme::card(ui, |ui| {
+            egui::Grid::new("cifras").num_columns(4).spacing([28.0, 12.0]).min_col_width((chart_w - 3.0 * 28.0) / 4.0 - 4.0).show(ui, |ui| {
+                let objetivo = s.fps_objetivo.unwrap_or(30.0);
+                let fps = s.fps_media.unwrap_or(0.0);
+                let c = if fps >= objetivo * 0.95 { GOOD } else if fps >= objetivo * 0.8 { WARN } else { BAD };
+                stat_cmp(ui, &format!("{fps:.1}"), &format!("FPS (objetivo {objetivo:.0})"), c, prev.and_then(|p| p.fps_media).map(|p| fps - p), true);
+                let c = if s.tirones == 0 { GOOD } else if (s.tirones as f64) < s.minutos { WARN } else { BAD };
+                stat_cmp(ui, &s.tirones.to_string(), "tramos con tirones", c, prev.map(|p| s.tirones as f64 - p.tirones as f64), false);
+                stat_cmp(ui, &format!("{:.0} ms", s.frame_peor_ms.unwrap_or(0.0)), "fotograma más lento", MUTED, None, false);
+                let busy = s.gpu_media.unwrap_or(0.0);
+                stat_cmp(ui, &format!("{busy:.0} %"), "tarjeta ocupada", if busy > 95.0 { WARN } else { MUTED }, None, false);
+                ui.end_row();
+                stat_cmp(ui, &mb(s.vram_max_mb), &format!("VRAM máx (de {})", mb(s.vram_presupuesto_mb)), MUTED, None, false);
+                stat_cmp(ui, &mb(s.ram_max_mb), "RAM máx", MUTED, prev.and_then(|p| p.ram_max_mb).zip(s.ram_max_mb).map(|(p, n)| n - p), false);
+                let r = s.rechazos_total;
+                stat_cmp(ui, &if r >= 1e6 { format!("{:.0} M", r / 1e6) } else if r >= 1e3 { format!("{:.0} mil", r / 1e3) } else { format!("{r:.0}") }, "rechazos de streaming", if r > 0.0 { WARN } else { GOOD }, None, false);
+            });
+            if prev.is_some() {
+                ui.label(RichText::new("Las flechas comparan con la partida anterior.").size(11.5).color(MUTED));
+            }
+        });
+        ui.add_space(10.0);
+
+        // Hallazgos.
+        theme::card(ui, |ui| {
+            theme::section(ui, "Hallazgos");
+            for h in &s.hallazgos {
+                let (icon, color) = match h.gravedad {
+                    0 => ("✔", GOOD),
+                    1 => ("⚠", WARN),
+                    _ => ("✖", BAD),
+                };
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon).color(color).strong());
+                    ui.label(RichText::new(&h.titulo).strong().color(color));
+                });
+                ui.label(RichText::new(&h.detalle).size(13.0));
+                if !h.idea.is_empty() {
+                    ui.label(RichText::new(format!("💡 {}", h.idea)).size(12.5).color(MUTED));
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        // Gráficas.
+        let x_max = s.minutos.max(1.0);
+        let tir: Vec<f64> = s.muestras.iter().filter(|m| m.peor > 100.0 && !diag::es_carga(m)).map(|m| m.t).collect();
+        let pts = |f: &dyn Fn(&diag::Sample) -> Option<f64>| s.muestras.iter().filter_map(|m| f(m).map(|v| (m.t, v))).collect::<Vec<_>>();
+        theme::card(ui, |ui| {
+            theme::section(ui, "Durante la partida");
+            ui.label(RichText::new("Pasa el ratón por encima para ver los valores. Los puntos rojos son tirones.").size(12.0).color(MUTED));
+            ui.add_space(6.0);
+            let objetivo = s.fps_objetivo.unwrap_or(30.0);
+            chart(ui, chart_w, "FPS", x_max, objetivo * 1.4, "", &[("FPS", ACCENT, pts(&|m| Some(m.fps)))], Some(objetivo), &tir);
+            chart(
+                ui,
+                chart_w,
+                "Tiempo entre fotogramas (ms)",
+                x_max,
+                s.muestras.iter().map(|m| m.peor).fold(100.0, f64::max).min(400.0),
+                " ms",
+                &[("más lento", BAD, pts(&|m| Some(m.peor))), ("p99", WARN, pts(&|m| Some(m.p99))), ("mediana", GOOD, pts(&|m| Some(m.mediana)))],
+                Some(100.0),
+                &[],
+            );
+            chart(ui, chart_w, "Tarjeta ocupada (%)", x_max, 100.0, " %", &[("ocupada", ACCENT, pts(&|m| m.gpu_busy))], Some(95.0), &tir);
+            let vmax = s.vram_presupuesto_mb.unwrap_or(8000.0).max(s.vram_max_mb.unwrap_or(0.0)) * 1.05;
+            chart(
+                ui,
+                chart_w,
+                "VRAM (MB)",
+                x_max,
+                vmax,
+                " MB",
+                &[("usada", ACCENT, pts(&|m| m.vram)), ("compartida (RAM)", WARN, pts(&|m| m.compartida))],
+                s.vram_presupuesto_mb,
+                &[],
+            );
+            if !s.memoria.is_empty() {
+                let rmax = s.ram_max_mb.unwrap_or(0.0).max(4000.0) * 1.15;
+                chart(ui, chart_w, "RAM del emulador (MB)", x_max, rmax, " MB", &[("RAM", ACCENT, s.memoria.clone())], None, &[]);
+            }
+            chart(ui, chart_w, "Draws por fotograma", x_max, s.muestras.iter().map(|m| m.draws).fold(1000.0, f64::max) * 1.1, "", &[("draws", MUTED, pts(&|m| Some(m.draws)))], None, &tir);
+            if !s.streaming.is_empty() {
+                let sp: Vec<(f64, f64)> = s.streaming.iter().map(|x| (x.t, x.en_uso)).collect();
+                chart(
+                    ui,
+                    chart_w,
+                    "Streaming de texturas: en uso (MB)",
+                    x_max,
+                    s.stream_presupuesto.unwrap_or(3000.0) * 1.1,
+                    " MB",
+                    &[("en uso", ACCENT, sp)],
+                    s.stream_presupuesto,
+                    &s.streaming.iter().filter(|x| x.rechazos > 1000.0).map(|x| x.t).collect::<Vec<_>>(),
+                );
+            }
+        });
+        ui.add_space(10.0);
+
+        // Peores tirones.
+        theme::card(ui, |ui| {
+            theme::section(ui, "Peores tirones");
+            if s.peores.is_empty() {
+                ui.label(RichText::new("Ninguno de más de 100 ms.").color(GOOD));
+            }
+            egui::Grid::new("tirones").striped(true).num_columns(8).spacing([14.0, 6.0]).show(ui, |ui| {
+                if !s.peores.is_empty() {
+                    for h in ["Minuto", "Más lento", "FPS", "Tarjeta", "Draws", "Pipelines", "Streaming", "Cerca"] {
+                        ui.label(RichText::new(h).size(12.0).color(MUTED).strong());
+                    }
+                    ui.end_row();
+                }
+                for t in s.peores.iter().take(10) {
+                    let m = &t.muestra;
+                    let secs = (m.t * 60.0).round() as i64;
+                    ui.label(format!("{}:{:02}", secs / 60, secs % 60));
+                    ui.label(RichText::new(format!("{:.0} ms", m.peor)).color(BAD));
+                    ui.label(format!("{:.1}", m.fps));
+                    ui.label(m.gpu_busy.map_or("—".into(), |b| format!("{b:.0} %")));
+                    ui.label(format!("{:.0}", m.draws));
+                    ui.label(if m.haciendo + m.sin_pipeline > 0.0 { RichText::new("compilando").color(WARN) } else { RichText::new("—").color(MUTED) });
+                    ui.label(if t.streaming { RichText::new("al límite").color(WARN) } else { RichText::new("—").color(MUTED) });
+                    if t.cerca.is_empty() {
+                        ui.label(RichText::new("—").color(MUTED));
+                    } else {
+                        ui.label(RichText::new(format!("{} evento(s)", t.cerca.len())).color(ACCENT)).on_hover_text(t.cerca.join("\n"));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        // Avisos.
+        theme::card(ui, |ui| {
+            theme::section(ui, &format!("Avisos del emulador ({})", s.avisos.len()));
+            if s.avisos.is_empty() {
+                ui.label(RichText::new("Ninguno.").color(GOOD));
+            }
+            for a in &s.avisos {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} ×{}", a.nivel, a.veces)).color(if a.nivel == "ERROR" { BAD } else { WARN }).strong());
+                    ui.label(RichText::new(&a.origen).monospace().size(12.0).color(ACCENT));
+                });
+                ui.label(RichText::new(&a.texto).size(12.5).color(MUTED));
+                ui.add_space(4.0);
+            }
+        });
+        ui.add_space(10.0);
+
+        // Sistema y ajustes.
+        theme::card(ui, |ui| {
+            theme::section(ui, "Sistema y ajustes de esa partida");
+            for (k, v) in s.info.iter().filter(|(k, _)| matches!(k.as_str(), "larp" | "gpu" | "cpu" | "memory" | "console" | "launch")) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(k).strong().color(ACCENT));
+                    ui.label(RichText::new(v).size(12.5));
+                });
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(s.ajustes.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" · ")).size(12.5).color(MUTED));
+        });
+        ui.add_space(10.0);
+
+        // Historial.
+        theme::card(ui, |ui| {
+            theme::section(ui, "Todas las partidas");
             egui::Grid::new("partidas").striped(true).num_columns(8).spacing([18.0, 8.0]).show(ui, |ui| {
                 for h in ["Fecha", "Min", "FPS media", "FPS peor", "Peor fotograma", "Tirones", "RAM máx", "VRAM máx"] {
                     ui.label(RichText::new(h).size(12.5).color(MUTED).strong());
                 }
                 ui.end_row();
-                for s in &sessions {
-                    ui.label(&s.fecha).on_hover_text(format!("{}\ncommit {}", s.file.display(), s.commit));
-                    ui.label(format!("{:.0}", s.minutos));
-                    ui.label(RichText::new(format!("{:.1}", s.fps_media.unwrap_or(0.0))).strong().color(ACCENT));
-                    ui.label(format!("{:.0}", s.fps_peor.unwrap_or(0.0)));
-                    let worst = s.frame_peor_ms.unwrap_or(0.0);
+                for (i, x) in sessions.iter().enumerate() {
+                    if ui.selectable_label(i == sel, &x.fecha).on_hover_text(format!("{}\ncommit {}", x.file.display(), x.commit)).clicked() {
+                        self.diag_sel = i;
+                    }
+                    ui.label(format!("{:.0}", x.minutos));
+                    ui.label(RichText::new(format!("{:.1}", x.fps_media.unwrap_or(0.0))).strong().color(ACCENT));
+                    ui.label(format!("{:.0}", x.fps_peor.unwrap_or(0.0)));
+                    let worst = x.frame_peor_ms.unwrap_or(0.0);
                     let color = if worst < 50.0 { GOOD } else if worst < 150.0 { WARN } else { BAD };
                     ui.label(RichText::new(format!("{worst:.0} ms")).color(color));
-                    let color = if s.tirones == 0 { GOOD } else if s.tirones < 10 { WARN } else { BAD };
-                    ui.label(RichText::new(s.tirones.to_string()).color(color));
-                    ui.label(mb(s.ram_max_mb));
-                    ui.label(format!("{} / {}", mb(s.vram_max_mb), mb(s.vram_presupuesto_mb)));
+                    let color = if x.tirones == 0 { GOOD } else if x.tirones < 10 { WARN } else { BAD };
+                    ui.label(RichText::new(x.tirones.to_string()).color(color));
+                    ui.label(mb(x.ram_max_mb));
+                    ui.label(format!("{} / {}", mb(x.vram_max_mb), mb(x.vram_presupuesto_mb)));
                     ui.end_row();
                 }
             });
+            ui.label(RichText::new("Se guardan las últimas 10 partidas. Pulsa una fecha para verla arriba.").size(12.0).color(MUTED));
         });
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "«Tirones» cuenta los tramos de 5 s con algún fotograma de más de 100 ms. «FPS peor» es el peor tramo de 5 s. \
-                 Se guardan las últimas 10 partidas.",
-            )
-            .size(12.5)
-            .color(MUTED),
-        );
-        ui.add_space(8.0);
-        if ui.button("🔄  Recargar").clicked() {
-            self.sessions = None;
-        }
     }
 
     // ---------------------------------------------------------------- Notas de la versión
@@ -808,6 +1029,17 @@ impl App {
         });
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
+            (
+                "v0.7.0",
+                &[
+                    "Diagnóstico nuevo: gráficas de FPS, tiempos de fotograma, tarjeta, VRAM, RAM, draws y streaming durante la partida, con los tirones marcados.",
+                    "Hallazgos automáticos: qué limita (tarjeta o emulador), causa probable de los tirones, VRAM, streaming, RAM y avisos raros, con ideas para ajustes y para la build.",
+                    "Peores tirones con lo que pasaba alrededor; avisos del emulador agrupados; comparación con la partida anterior.",
+                    "Informe completo en logs\\diagnostico\\ (ULTIMO.md) y botón «Copiar informe para Claude».",
+                    "Las pantallas de carga ya no cuentan como tirones.",
+                    "Arreglado: las dos búsquedas en GitHub (original y nuestra) se pisaban el archivo temporal.",
+                ],
+            ),
             (
                 "v0.6.0",
                 &[
@@ -1478,6 +1710,85 @@ impl App {
     }
 }
 
+/// Una cifra grande con, si hay partida anterior, la diferencia (verde si mejora).
+fn stat_cmp(ui: &mut egui::Ui, value: &str, label: &str, color: Color32, diff: Option<f64>, higher_is_better: bool) {
+    ui.vertical(|ui| {
+        ui.set_min_width(118.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(value).size(24.0).strong().color(color));
+            if let Some(d) = diff {
+                if d.abs() >= 0.05 {
+                    let good = (d > 0.0) == higher_is_better;
+                    let txt = if d.abs() >= 100.0 { format!("{:+.0}", d) } else { format!("{:+.1}", d) };
+                    ui.label(RichText::new(format!("{} {}", if d > 0.0 { "▲" } else { "▼" }, txt)).size(12.0).color(if good { GOOD } else { BAD }));
+                }
+            }
+        });
+        ui.label(RichText::new(label).size(12.0).color(MUTED));
+    });
+}
+
+/// Gráfica de líneas simple: x en minutos de 0 a `x_max`, y de 0 a `y_max`. `hline` dibuja una
+/// referencia (objetivo, presupuesto); `marks` pone puntos rojos abajo (tirones).
+#[allow(clippy::too_many_arguments)]
+fn chart(ui: &mut egui::Ui, w: f32, title: &str, x_max: f64, y_max: f64, unit: &str, series: &[(&str, Color32, Vec<(f64, f64)>)], hline: Option<f64>, marks: &[f64]) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).strong());
+        for (name, color, _) in series {
+            ui.label(RichText::new(format!("━ {name}")).size(12.0).color(*color));
+        }
+    });
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(6), theme::CARD_HI);
+    let y_max = if y_max > 0.0 { y_max } else { 1.0 };
+    let to = |x: f64, y: f64| {
+        egui::pos2(
+            rect.left() + (x / x_max).clamp(0.0, 1.0) as f32 * rect.width(),
+            rect.bottom() - (y / y_max).clamp(0.0, 1.0) as f32 * (rect.height() - 6.0) - 3.0,
+        )
+    };
+    for f in [0.25, 0.5, 0.75] {
+        let y = rect.bottom() - f * rect.height();
+        p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, LINE));
+    }
+    let font = egui::FontId::proportional(11.0);
+    p.text(rect.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, format!("{y_max:.0}{unit}"), font.clone(), MUTED);
+    p.text(rect.right_bottom() + egui::vec2(-4.0, -2.0), egui::Align2::RIGHT_BOTTOM, format!("{x_max:.0} min"), font.clone(), MUTED);
+    if let Some(h) = hline {
+        let a = to(0.0, h);
+        let b = to(x_max, h);
+        p.line_segment([a, b], Stroke::new(1.0, WARN.gamma_multiply(0.6)));
+        p.text(b + egui::vec2(-4.0, -2.0), egui::Align2::RIGHT_BOTTOM, format!("{h:.0}{unit}"), font.clone(), WARN);
+    }
+    for (_, color, pts) in series {
+        if pts.len() > 1 {
+            let line: Vec<egui::Pos2> = pts.iter().map(|&(x, y)| to(x, y)).collect();
+            p.add(egui::Shape::line(line, Stroke::new(1.6, *color)));
+        }
+    }
+    for &m in marks {
+        p.circle_filled(egui::pos2(to(m, 0.0).x, rect.bottom() - 5.0), 3.0, BAD);
+    }
+    if let Some(pos) = resp.hover_pos() {
+        let x = ((pos.x - rect.left()) / rect.width()) as f64 * x_max;
+        p.line_segment([egui::pos2(pos.x, rect.top()), egui::pos2(pos.x, rect.bottom())], Stroke::new(1.0, MUTED));
+        let secs = (x * 60.0).round() as i64;
+        let mut text = format!("{}:{:02}", secs / 60, secs % 60);
+        for (name, _, pts) in series {
+            if let Some(&(_, y)) = pts.iter().min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs())) {
+                text.push_str(&format!("   {name}: {y:.1}{unit}"));
+            }
+        }
+        let anchor = if pos.x > rect.center().x { egui::Align2::RIGHT_TOP } else { egui::Align2::LEFT_TOP };
+        let at = egui::pos2(if pos.x > rect.center().x { pos.x - 6.0 } else { pos.x + 6.0 }, rect.top() + 4.0);
+        let galley_rect = p.text(at, anchor, &text, egui::FontId::proportional(12.0), Color32::WHITE);
+        p.rect_filled(galley_rect.expand(3.0), CornerRadius::same(4), Color32::from_black_alpha(200));
+        p.text(at, anchor, &text, egui::FontId::proportional(12.0), Color32::WHITE);
+    }
+    ui.add_space(8.0);
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
@@ -1502,7 +1813,11 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(28, 20)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(y) = self.scroll_inicial.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show(ui, |ui| match self.page {
                     Page::Inicio => self.page_inicio(ui),
                     Page::Notas => self.page_notas(ui),
                     Page::Anadir => self.page_anadir(ui),

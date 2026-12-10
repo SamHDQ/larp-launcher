@@ -26,10 +26,12 @@ fn find_root() -> PathBuf {
 
 fn main() -> eframe::Result {
     let root = find_root();
+    // `--alto=N`: ventana más alta (para capturas de pantalla de páginas largas).
+    let alto = std::env::args().find_map(|a| a.strip_prefix("--alto=").and_then(|v| v.parse::<f32>().ok())).unwrap_or(700.0);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Larp Launcher")
-            .with_inner_size([1040.0, 700.0])
+            .with_inner_size([1040.0, alto])
             .with_min_inner_size([860.0, 560.0]),
         ..Default::default()
     };

@@ -103,7 +103,8 @@ fn curl(url: &str, out: &Path) -> Result<(), String> {
 }
 
 pub fn latest(fuente: Fuente) -> Result<Release, String> {
-    let tmp = std::env::temp_dir().join(format!("larp-launcher-releases-{}.json", std::process::id()));
+    // Un archivo por fuente: las dos se consultan a la vez, cada una en su hilo.
+    let tmp = std::env::temp_dir().join(format!("larp-launcher-releases-{}-{}.json", std::process::id(), fuente.repo().replace('/', "-")));
     let api = format!("https://api.github.com/repos/{}/releases?per_page=30", fuente.repo());
     curl(&api, &tmp).map_err(|e| format!("no pude consultar GitHub: {e}"))?;
     let text = std::fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
