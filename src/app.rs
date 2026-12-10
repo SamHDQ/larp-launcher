@@ -99,7 +99,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.1";
+pub const LAUNCHER_VERSION: &str = "v0.8.2";
 
 pub struct App {
     root: PathBuf,
@@ -864,7 +864,7 @@ impl App {
         let chart_w = page_w - 40.0;
         let sel = self.diag_sel.min(sessions.len() - 1);
         let s = &sessions[sel];
-        let prev = sessions.get(sel + 1);
+        let prev = diag::anterior(&sessions[..], sel);
         let version = self
             .versions
             .iter()
@@ -1128,6 +1128,13 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.2",
+                &[
+                    "«⏹ Detener» cierra primero solo el juego y deja que se guarde su log; así la partida sale en Diagnóstico.",
+                    "Diagnóstico: compara con la última partida jugada de verdad, no con una que se quedó en el menú.",
+                    "Diagnóstico: lee también el log de una partida cortada que aún no se había unido.",
+                ],
+            ),            (
                 "v0.8.1",
                 &[
                     "Ya no dice «Juego abierto» cuando el juego se cerró pero su consola sigue esperando una tecla.",
@@ -1532,7 +1539,7 @@ impl App {
             return;
         }
         self.detener_desde = None;
-        match play::detener(self.child.as_mut()) {
+        match play::detener(&self.root, self.child.as_mut()) {
             Ok(()) => self.say(true, "Juego detenido."),
             Err(e) => self.say(false, format!("No se pudo detener: {e}")),
         }

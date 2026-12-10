@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "larp-instalador"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "chrono",
  "eframe",
@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "chrono",
  "eframe",

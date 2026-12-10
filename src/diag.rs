@@ -707,6 +707,12 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
     o
 }
 
+/// La partida con la que comparar la `i`: la siguiente más antigua en la que se jugó de verdad
+/// (no la que se quedó casi toda en el menú o en una pantalla de carga, que sale perfecta).
+pub fn anterior(sessions: &[Session], i: usize) -> Option<&Session> {
+    sessions.iter().skip(i + 1).find(|s| s.carga * 2 < s.muestras.len())
+}
+
 /// Escribe el informe de cada partida en `logs\diagnostico\` y el de la última también como
 /// `ULTIMO.md`. Devuelve la ruta de cada informe, en el orden de `sessions`.
 pub fn write_reports(root: &Path, sessions: &[Session], version_of: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
@@ -717,7 +723,7 @@ pub fn write_reports(root: &Path, sessions: &[Session], version_of: &dyn Fn(&str
         let name = s.file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let stamp = s.fecha.replace(['/', ':', ' '], "-");
         let path = dir.join(format!("informe_{stamp}_{name}.md"));
-        let text = informe(s, version_of(&s.exe_sha).as_deref(), sessions.get(i + 1));
+        let text = informe(s, version_of(&s.exe_sha).as_deref(), anterior(sessions, i));
         let _ = fs::write(&path, &text);
         if i == 0 {
             let _ = fs::write(dir.join("ULTIMO.md"), &text);
@@ -745,7 +751,13 @@ pub fn sessions(root: &Path) -> Vec<Session> {
     let mut out = Vec::new();
     let mut seen_sizes = Vec::new();
     for (time, path) in files {
-        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(mut bytes) = fs::read(&path) else { continue };
+        // Una partida cortada deja lo del emulador en play.log.err, sin unir todavía a play.log.
+        if path.file_name().is_some_and(|n| n == "play.log") {
+            if let Ok(err) = fs::read(logs.join("play.log.err")) {
+                bytes.extend_from_slice(&err);
+            }
+        }
         // play.log y su copia play-*.log son la misma partida: se cuenta una vez.
         if seen_sizes.contains(&bytes.len()) {
             continue;
@@ -827,5 +839,19 @@ settings       C:\\x\\settings.ini: 89 of 103 options set: language=es, frame_ra
         for part in ["## Hallazgos", "## Peores tirones", "## Línea de tiempo por minuto", "## Avisos", "| 0 |", "read a null slot"] {
             assert!(md.contains(part), "falta {part}");
         }
+    }
+
+    #[test]
+    fn the_previous_run_skips_one_spent_in_the_menu() {
+        let jugada = parse(LOG);
+        assert!(jugada.carga * 2 < jugada.muestras.len());
+        let mut menu = parse(LOG);
+        menu.carga = menu.muestras.len();
+        menu.commit = "menu".into();
+        let mut vieja = parse(LOG);
+        vieja.commit = "vieja".into();
+        let list = vec![jugada, menu, vieja];
+        assert_eq!(anterior(&list, 0).map(|s| s.commit.as_str()), Some("vieja"));
+        assert!(anterior(&list, 2).is_none());
     }
 }
