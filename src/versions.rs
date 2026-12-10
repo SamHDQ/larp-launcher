@@ -27,8 +27,23 @@ pub struct Version {
     pub info: Info,
 }
 
+/// Una carpeta elegida en Ajustes generales (`launcher.json`, clave `clave`), si hay una.
+pub fn carpeta(root: &Path, clave: &str) -> Option<PathBuf> {
+    let text = fs::read_to_string(root.join("launcher.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let s = v.get(clave)?.as_str()?.trim();
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// Donde se guardan las versiones: `versiones\` o la carpeta elegida en Ajustes generales.
 pub fn versions_dir(root: &Path) -> PathBuf {
-    root.join("versiones")
+    carpeta(root, "carpeta_versiones").unwrap_or_else(|| root.join("versiones"))
+}
+
+/// La caché de pipelines y shaders que usa el juego: `cache\` o la elegida en Ajustes generales
+/// (launch.ps1 lee la misma clave).
+pub fn cache_dir(root: &Path) -> PathBuf {
+    carpeta(root, "carpeta_cache").unwrap_or_else(|| root.join("cache"))
 }
 
 pub fn active_exe(root: &Path) -> PathBuf {

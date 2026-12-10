@@ -1,7 +1,9 @@
 // Sin consola negra detrás de la ventana en la versión final.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod almacen;
 mod app;
+mod autoupdate;
 mod build;
 mod diag;
 mod oficial;
@@ -31,6 +33,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Larp Launcher")
+            .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono-256.png")).unwrap_or_default()))
             .with_inner_size([1040.0, alto])
             .with_min_inner_size([860.0, 560.0]),
         ..Default::default()

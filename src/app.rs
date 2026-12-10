@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashMap;
+
+use crate::almacen;
+use crate::autoupdate;
 use crate::build;
 use crate::diag::{self, Session};
 use crate::play::{self, Consola};
@@ -27,6 +31,14 @@ struct Config {
     /// Lo mismo con nuestra build (el fork).
     #[serde(default = "si")]
     auto_mia: bool,
+    /// Actualizar solo el propio launcher (SamHDQ/larp-launcher).
+    #[serde(default = "si")]
+    auto_launcher: bool,
+    /// Carpetas elegidas en Ajustes generales (también las leen versions.rs y los scripts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carpeta_versiones: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carpeta_cache: Option<String>,
 }
 
 /// Una fuente de versiones en GitHub y lo que se sabe de ella.
@@ -46,7 +58,7 @@ impl Canal {
     fn titulo(&self) -> &'static str {
         match self.fuente {
             Fuente::Oficial => "Larp original",
-            Fuente::Mia => "Nuestra build",
+            _ => "Nuestra build",
         }
     }
 }
@@ -57,7 +69,14 @@ fn si() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { consola: Consola::SeriesS, auto_oficial: true, auto_mia: true }
+        Config {
+            consola: Consola::SeriesS,
+            auto_oficial: true,
+            auto_mia: true,
+            auto_launcher: true,
+            carpeta_versiones: None,
+            carpeta_cache: None,
+        }
     }
 }
 
@@ -77,9 +96,10 @@ enum Page {
     Ajustes,
     Build,
     Diagnostico,
+    General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.7.0";
+pub const LAUNCHER_VERSION: &str = "v0.8.0";
 
 pub struct App {
     root: PathBuf,
@@ -111,6 +131,20 @@ pub struct App {
     edit_name: String,
     edit_desc: String,
     canales: [Canal; 2],
+    alm_caches: Vec<almacen::Cache>,
+    alm_tamanos: HashMap<PathBuf, u64>,
+    alm_rx: Option<mpsc::Receiver<almacen::Msg>>,
+    /// Qué está haciendo el hilo de almacenamiento ahora.
+    alm_ocupado: Option<String>,
+    /// Botón que espera confirmación (por su clave).
+    alm_confirm: Option<String>,
+    /// La carpeta de versiones de antes, si el traslado falla.
+    alm_revert_versiones: Option<Option<String>>,
+    upd_rx: Option<mpsc::Receiver<autoupdate::Msg>>,
+    upd_ultima: Option<Result<Release, String>>,
+    upd_estado: Option<Result<String, String>>,
+    /// Ya se puso la versión nueva: falta reiniciar.
+    upd_listo: Option<String>,
 }
 
 fn config_path(root: &Path) -> PathBuf {
@@ -161,7 +195,19 @@ impl App {
             edit_name: String::new(),
             edit_desc: String::new(),
             canales: [Canal::new(Fuente::Oficial), Canal::new(Fuente::Mia)],
+            alm_caches: Vec::new(),
+            alm_tamanos: HashMap::new(),
+            alm_rx: None,
+            alm_ocupado: None,
+            alm_confirm: None,
+            alm_revert_versiones: None,
+            upd_rx: None,
+            upd_ultima: None,
+            upd_estado: None,
+            upd_listo: None,
         };
+        autoupdate::limpiar();
+        app.upd_rx = Some(autoupdate::buscar(app.config.auto_launcher));
         if !app.root.join("bin").join("launch.ps1").is_file() {
             app.say(false, format!("No encuentro bin\\launch.ps1 en {}", app.root.display()));
         } else {
@@ -184,6 +230,7 @@ impl App {
             Some("partidas") => Page::Partidas,
             Some("mods") => Page::Mods,
             Some("carpetas") => Page::Carpetas,
+            Some("general") => Page::General,
             Some(p) if p.starts_with("lanzar") => Page::Lanzar(p[6..].parse().unwrap_or(0)),
             _ => Page::Inicio,
         };
@@ -233,6 +280,7 @@ impl App {
 
     /// Cada 2 s: si el juego sigue abierto; y si llegó el estado de la build.
     fn poll(&mut self) {
+        self.poll_general();
         if let Some(rx) = &self.build_rx {
             if let Ok(info) = rx.try_recv() {
                 if let Some(e) = &info.error {
@@ -306,6 +354,12 @@ impl App {
             }
             Page::Versiones | Page::Lanzar(_) => self.refresh(),
             Page::Partidas => self.backups = None,
+            Page::General => {
+                self.alm_confirm = None;
+                if self.alm_tamanos.is_empty() {
+                    self.medir();
+                }
+            }
             _ => {}
         }
     }
@@ -385,8 +439,19 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(LAUNCHER_VERSION).size(12.0).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("🚪 Salir").clicked() {
+                    if ui.button("🚪 Salir").on_hover_text("Cerrar el launcher").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    let sel = self.page == Page::General;
+                    let nueva = self.upd_ultima.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|r| autoupdate::es_nueva(&r.tag)));
+                    let text = RichText::new(if nueva || self.upd_listo.is_some() { "⚙ 🆕" } else { "⚙" })
+                        .size(15.0)
+                        .color(if sel { Color32::WHITE } else { MUTED });
+                    let b = egui::Button::new(text)
+                        .fill(if sel { theme::ACCENT_DIM } else { Color32::TRANSPARENT })
+                        .stroke(if sel { Stroke::new(1.0, ACCENT) } else { Stroke::new(1.0, LINE) });
+                    if ui.add(b).on_hover_text("Ajustes generales: actualizaciones, almacenamiento y caché").clicked() {
+                        self.open_page(Page::General);
                     }
                 });
             });
@@ -1030,6 +1095,16 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.0",
+                &[
+                    "Ajustes generales (botón ⚙ abajo del menú): actualizaciones del launcher y almacenamiento.",
+                    "El launcher se actualiza solo desde GitHub (SamHDQ/larp-launcher), comprobando la huella; o a mano con «Buscar actualizaciones».",
+                    "Almacenamiento y caché: cuánto ocupa cada caché de pipelines / shaders, cada build y las copias; vaciar cachés, borrar builds e «Inicio limpio».",
+                    "Carpetas personalizadas para las builds y la caché (las builds se mueven solas a la carpeta nueva).",
+                    "Icono propio, y un instalador único (LarpLauncher-Setup.exe) con desinstalador.",
+                ],
+            ),
+            (
                 "v0.7.0",
                 &[
                     "Diagnóstico nuevo: gráficas de FPS, tiempos de fotograma, tarjeta, VRAM, RAM, draws y streaming durante la partida, con los tirones marcados.",
@@ -1158,7 +1233,7 @@ impl App {
                 "Oficiales instaladas",
                 "Instalar sola cada versión oficial nueva al abrir el launcher",
             ),
-            Fuente::Mia => (
+            _ => (
                 "Nuestra build",
                 "Tu versión del emulador, publicada en tu fork de GitHub: lo último oficial más nuestros arreglos.",
                 "ÚLTIMA VERSIÓN PUBLICADA",
@@ -1246,7 +1321,7 @@ impl App {
             let help = match fuente {
                 Fuente::Oficial => "Instalar descarga el paquete oficial (unos 18 MB), comprueba sus huellas SHA-256 con las publicadas \
                                     y lo guarda como una versión más. No cambia la versión con la que juegas hasta que tú la elijas.",
-                Fuente::Mia => "Cada vez que «Actualizar y compilar» (en Build propia) sale bien, la build se publica en tu fork y \
+                _ => "Cada vez que «Actualizar y compilar» (en Build propia) sale bien, la build se publica en tu fork y \
                                 aparece aquí. Instalar la descarga (unos 18 MB), comprueba su huella y la guarda como una versión más.",
             };
             ui.label(RichText::new(help).size(12.5).color(MUTED));
@@ -1789,6 +1864,388 @@ fn chart(ui: &mut egui::Ui, w: f32, title: &str, x_max: f64, y_max: f64, unit: &
     ui.add_space(8.0);
 }
 
+// ---------------------------------------------------------------- ajustes generales
+
+/// Un botón rojo (borrar); apagado si `on` es falso.
+fn rojo(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
+    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+        .fill(if on { Color32::from_rgb(0xC9, 0x2A, 0x2A) } else { Color32::from_rgb(0x5A, 0x24, 0x28) })
+        .corner_radius(CornerRadius::same(6))
+        .min_size(egui::vec2(124.0, 30.0));
+    ui.add_enabled(on, b).clicked()
+}
+
+/// Una fila: nombre y ruta a la izquierda, lo que añada `derecha` a la derecha.
+fn fila(ui: &mut egui::Ui, nombre: &str, ruta: &str, derecha: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::CARD_HI)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width() - 260.0);
+                    ui.label(RichText::new(nombre).size(14.5).strong());
+                    ui.add(egui::Label::new(RichText::new(ruta).size(11.5).color(MUTED)).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), derecha);
+            });
+        });
+    ui.add_space(6.0);
+}
+
+impl App {
+    fn medir(&mut self) {
+        if self.alm_rx.is_some() {
+            return;
+        }
+        self.alm_caches = almacen::caches(&self.root);
+        let mut rutas: Vec<PathBuf> = self.alm_caches.iter().map(|c| c.ruta.clone()).collect();
+        rutas.extend(self.versions.iter().map(|v| v.dir.clone()));
+        rutas.push(saves::backups_dir(&self.root));
+        rutas.push(self.root.join("logs"));
+        self.alm_ocupado = Some("Midiendo…".into());
+        self.alm_rx = Some(almacen::medir(rutas));
+    }
+
+    fn poll_general(&mut self) {
+        if let Some(rx) = &self.alm_rx {
+            let mut fin = false;
+            let mut hecho = None;
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    almacen::Msg::Tamanos(t) => {
+                        self.alm_tamanos = t.into_iter().collect();
+                        fin = true;
+                    }
+                    almacen::Msg::Hecho(r) => {
+                        hecho = Some(r);
+                        fin = true;
+                    }
+                }
+            }
+            if fin {
+                self.alm_rx = None;
+                self.alm_ocupado = None;
+            }
+            if let Some(r) = hecho {
+                match r {
+                    Ok(t) => {
+                        self.alm_revert_versiones = None;
+                        self.say(true, t);
+                    }
+                    Err(e) => {
+                        if let Some(old) = self.alm_revert_versiones.take() {
+                            self.config.carpeta_versiones = old;
+                            self.save_config();
+                        }
+                        self.say(false, e);
+                    }
+                }
+                self.refresh();
+                self.medir();
+            }
+        }
+        if let Some(rx) = &self.upd_rx {
+            let mut msgs = Vec::new();
+            while let Ok(m) = rx.try_recv() {
+                msgs.push(m);
+            }
+            let mut fin = false;
+            for m in msgs {
+                match m {
+                    autoupdate::Msg::Ultima(r) => {
+                        let nueva = r.as_ref().ok().filter(|r| autoupdate::es_nueva(&r.tag)).map(|r| r.tag.clone());
+                        // Sin instalación automática pendiente, termina aquí.
+                        if nueva.is_none() || !self.config.auto_launcher || self.upd_estado.is_some() {
+                            fin = true;
+                        }
+                        self.upd_ultima = Some(r);
+                        if self.upd_estado.is_some() {
+                            self.upd_estado = None;
+                        }
+                    }
+                    autoupdate::Msg::Instalado(r) => {
+                        fin = true;
+                        match r {
+                            Ok(tag) => {
+                                self.say(true, format!("Launcher actualizado a {tag}: se usa al reiniciarlo."));
+                                self.upd_listo = Some(tag);
+                            }
+                            Err(e) => self.upd_estado = Some(Err(e)),
+                        }
+                    }
+                }
+            }
+            if fin {
+                self.upd_rx = None;
+            }
+        }
+    }
+
+    fn page_general(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(ui.available_width());
+        theme::title(ui, "Ajustes generales", "El launcher: sus actualizaciones, dónde guarda las cosas y cuánto ocupan.");
+        self.card_actualizar(ui);
+        ui.add_space(12.0);
+        self.card_almacen(ui);
+    }
+
+    fn card_actualizar(&mut self, ui: &mut egui::Ui) {
+        theme::card(ui, |ui| {
+            theme::section(ui, "Actualizaciones del launcher");
+            ui.horizontal(|ui| {
+                let busy = self.upd_rx.is_some();
+                let b = theme::primary(if busy { "Buscando…" } else { "Buscar actualizaciones" }, 15.0).min_size(egui::vec2(210.0, 38.0));
+                if ui.add_enabled(!busy, b).clicked() {
+                    self.upd_estado = Some(Ok("buscando".into()));
+                    self.upd_rx = Some(autoupdate::buscar(false));
+                }
+                ui.add_space(8.0);
+                let label = format!("Actualización automática: {}", if self.config.auto_launcher { "SÍ" } else { "NO" });
+                if ui.checkbox(&mut self.config.auto_launcher, RichText::new(label).strong()).changed() {
+                    self.save_config();
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Versión actual: {LAUNCHER_VERSION}")).color(MUTED));
+            });
+            ui.add_space(6.0);
+            if let Some(tag) = self.upd_listo.clone() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("✔ Ya está descargada la {tag}. Se usará al abrir el launcher otra vez.")).color(GOOD));
+                    if ui.add(theme::primary("↻ Reiniciar ahora", 14.0)).clicked() {
+                        autoupdate::reiniciar();
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            } else if let Some(Err(e)) = &self.upd_estado {
+                ui.label(RichText::new(format!("No se pudo actualizar: {e}")).color(BAD));
+            } else if self.upd_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Consultando GitHub…").color(MUTED));
+                });
+            } else {
+                match self.upd_ultima.clone() {
+                    Some(Ok(r)) if autoupdate::es_nueva(&r.tag) => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("🆕 Hay una versión nueva: {} ({})", r.tag, r.fecha)).color(WARN).strong());
+                            if ui.add(theme::primary("⬇ Instalar", 14.0)).clicked() {
+                                self.upd_rx = Some(autoupdate::instalar_async(r.clone()));
+                            }
+                        });
+                    }
+                    Some(Ok(r)) => {
+                        ui.label(RichText::new(format!("✔ Tienes la última versión ({}, publicada el {}).", r.tag, r.fecha)).color(GOOD));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).color(MUTED));
+                    }
+                    None => {}
+                }
+            }
+            ui.add_space(4.0);
+            if ui.button("🐙 Ver en GitHub").clicked() {
+                oficial::open_url(&Fuente::Launcher.url());
+            }
+            ui.label(RichText::new("Las versiones nuevas se descargan de github.com/SamHDQ/larp-launcher y se comprueba su huella antes de usarlas.").size(12.0).color(MUTED));
+        });
+    }
+
+    /// Pide confirmación: el primer clic arma `clave`, el segundo (en «Sí») devuelve true.
+    fn confirmar(&mut self, ui: &mut egui::Ui, clave: &str, pregunta: &str) -> bool {
+        if self.alm_confirm.as_deref() != Some(clave) {
+            return false;
+        }
+        let mut si = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(pregunta).color(WARN));
+            if ui.add(egui::Button::new(RichText::new("Sí").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xC9, 0x2A, 0x2A))).clicked() {
+                si = true;
+                self.alm_confirm = None;
+            }
+            if ui.button("Cancelar").clicked() {
+                self.alm_confirm = None;
+            }
+        });
+        ui.add_space(6.0);
+        si
+    }
+
+    fn tam(&self, p: &Path) -> String {
+        match self.alm_tamanos.get(p) {
+            Some(b) => almacen::texto(*b),
+            None => "…".into(),
+        }
+    }
+
+    fn card_almacen(&mut self, ui: &mut egui::Ui) {
+        let libre = self.alm_rx.is_none() && !self.running;
+        theme::card(ui, |ui| {
+            theme::section(ui, "Almacenamiento y caché");
+            ui.label(
+                RichText::new("Builds guardadas, caché de pipelines / shaders y carpetas personalizadas. Inicio limpio borra la caché para que todo se prepare de cero.")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if rojo(ui, libre, "Inicio limpio (restablecer)") {
+                    self.alm_confirm = Some("limpio".into());
+                }
+                if ui.add_enabled(self.alm_rx.is_none(), egui::Button::new("Actualizar tamaños").min_size(egui::vec2(140.0, 30.0))).clicked() {
+                    self.medir();
+                }
+                if let Some(t) = &self.alm_ocupado {
+                    ui.spinner();
+                    ui.label(RichText::new(t).color(MUTED));
+                }
+                if self.running {
+                    ui.label(RichText::new("Cierra el juego para borrar o mover.").color(WARN));
+                }
+            });
+            ui.add_space(6.0);
+            if self.confirmar(ui, "limpio", "¿Borrar toda la caché que usa Larp? Partidas, ajustes y versiones no se tocan; la próxima partida tardará en prepararse.") {
+                self.alm_ocupado = Some("Haciendo inicio limpio…".into());
+                self.alm_rx = Some(almacen::inicio_limpio(self.root.clone()));
+            }
+
+            // Carpetas personalizadas.
+            egui::Frame::new()
+                .fill(theme::CARD_HI)
+                .stroke(Stroke::new(1.0, LINE))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Carpetas personalizadas").size(14.5).strong());
+                    ui.add_space(4.0);
+                    egui::Grid::new("carpetas_pers").num_columns(4).spacing([10.0, 8.0]).show(ui, |ui| {
+                        for (i, nombre) in ["Carpeta de builds", "Caché de pipelines"].into_iter().enumerate() {
+                            let actual = if i == 0 { versions::versions_dir(&self.root) } else { versions::cache_dir(&self.root) };
+                            let propia = if i == 0 { self.config.carpeta_versiones.is_some() } else { self.config.carpeta_cache.is_some() };
+                            ui.label(RichText::new(nombre).color(MUTED));
+                            let mut t = actual.display().to_string();
+                            ui.add_sized([380.0, 28.0], egui::TextEdit::singleline(&mut t).interactive(false)).on_hover_text(actual.display().to_string());
+                            if ui.add_enabled(libre, egui::Button::new("Examinar…")).clicked() {
+                                if let Some(d) = rfd::FileDialog::new().set_title(nombre).set_directory(&actual).pick_folder() {
+                                    self.cambiar_carpeta(i, Some(d.display().to_string()));
+                                }
+                            }
+                            if ui.add_enabled(libre && propia, egui::Button::new("Restablecer")).clicked() {
+                                self.cambiar_carpeta(i, None);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Al cambiar la carpeta de builds se mueven allí las que tienes. Al cambiar la caché, la anterior se queda donde está (puedes vaciarla abajo) y la próxima partida prepara los efectos de nuevo.")
+                            .size(11.5)
+                            .color(MUTED),
+                    );
+                });
+            ui.add_space(8.0);
+
+            for c in self.alm_caches.clone() {
+                let ruta = match &c.destino {
+                    Some(d) => format!("{}  →  {}", c.ruta.display(), d.display()),
+                    None => c.ruta.display().to_string(),
+                };
+                let clave = format!("cache:{}", c.ruta.display());
+                let bytes = self.alm_tamanos.get(&c.ruta).copied().unwrap_or(0);
+                let tam = self.tam(&c.ruta);
+                let mut pedir = false;
+                fila(ui, &c.nombre, &ruta, |ui| {
+                    if rojo(ui, libre && bytes > 0, "Eliminar caché") {
+                        pedir = true;
+                    }
+                    ui.label(RichText::new(tam).strong());
+                });
+                if pedir {
+                    self.alm_confirm = Some(clave.clone());
+                }
+                let q = if c.propia {
+                    "¿Vaciar la caché que usa Larp? La próxima partida preparará los efectos de cero.".to_string()
+                } else {
+                    format!("¿Vaciar «{}»? Es de otra instalación: esa la tendrá que volver a preparar.", c.nombre)
+                };
+                if self.confirmar(ui, &clave, &q) {
+                    if c.propia {
+                        let _ = std::fs::remove_file(self.root.join("bin").join("preparado.txt"));
+                    }
+                    self.alm_ocupado = Some(format!("Vaciando {}…", c.nombre));
+                    self.alm_rx = Some(almacen::vaciar_async(c.ruta.clone()));
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.label(RichText::new("Builds guardadas").size(14.0).strong().color(MUTED));
+            ui.add_space(4.0);
+            let activa = self.active_hash.clone();
+            for v in self.versions.clone() {
+                let en_uso = activa.as_deref() == Some(v.info.sha256.as_str());
+                let clave = format!("version:{}", v.dir.display());
+                let tam = self.tam(&v.dir);
+                let mut pedir = false;
+                fila(ui, &v.info.nombre, &v.dir.display().to_string(), |ui| {
+                    if en_uso {
+                        ui.add_enabled(false, egui::Button::new("En uso").min_size(egui::vec2(124.0, 30.0)));
+                    } else if rojo(ui, libre, "Borrar") {
+                        pedir = true;
+                    }
+                    ui.label(RichText::new(tam).strong());
+                });
+                if pedir {
+                    self.alm_confirm = Some(clave.clone());
+                }
+                if self.confirmar(ui, &clave, &format!("¿Borrar la build «{}»? Se puede volver a descargar o añadir.", v.info.nombre)) {
+                    match versions::delete(&self.root, &v) {
+                        Ok(()) => self.say(true, format!("Borrada «{}».", v.info.nombre)),
+                        Err(e) => self.say(false, e),
+                    }
+                    self.refresh();
+                    self.medir();
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.label(RichText::new("Otros").size(14.0).strong().color(MUTED));
+            ui.add_space(4.0);
+            for (nombre, ruta) in [("Copias de seguridad de partidas", saves::backups_dir(&self.root)), ("Registros (logs) y diagnósticos", self.root.join("logs"))] {
+                let tam = self.tam(&ruta);
+                fila(ui, nombre, &ruta.display().to_string(), |ui| {
+                    if ui.add(egui::Button::new("📂 Abrir").min_size(egui::vec2(124.0, 30.0))).clicked() {
+                        play::open_folder(&ruta);
+                    }
+                    ui.label(RichText::new(tam).strong());
+                });
+            }
+        });
+    }
+
+    /// `i`: 0 = carpeta de builds, 1 = caché. `nueva`: None vuelve a la de siempre.
+    fn cambiar_carpeta(&mut self, i: usize, nueva: Option<String>) {
+        if i == 0 {
+            let antes = versions::versions_dir(&self.root);
+            let old = self.config.carpeta_versiones.clone();
+            self.config.carpeta_versiones = nueva;
+            self.save_config();
+            let despues = versions::versions_dir(&self.root);
+            self.alm_revert_versiones = Some(old);
+            self.alm_ocupado = Some("Moviendo las builds…".into());
+            self.alm_rx = Some(almacen::mover_versiones_async(antes, despues));
+        } else {
+            self.config.carpeta_cache = nueva;
+            self.save_config();
+            let _ = std::fs::remove_file(self.root.join("bin").join("preparado.txt"));
+            self.say(true, format!("La próxima partida usará la caché de {}.", versions::cache_dir(&self.root).display()));
+            self.medir();
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
@@ -1830,6 +2287,7 @@ impl eframe::App for App {
                     Page::Ajustes => self.page_ajustes(ui),
                     Page::Build => self.page_build(ui),
                     Page::Diagnostico => self.page_diagnostico(ui),
+                    Page::General => self.page_general(ui),
                 });
             });
     }

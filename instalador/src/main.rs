@@ -85,6 +85,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(if desinstalar { "Desinstalar Larp Launcher" } else { "Instalar Larp Launcher" })
+            .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icono-256.png")).unwrap_or_default()))
             .with_inner_size([780.0, 600.0])
             .with_resizable(false),
         ..Default::default()

@@ -15,6 +15,8 @@ pub enum Fuente {
     Oficial,
     /// SamHDQ/larp: larp.exe suelto, etiquetas `mi-…` (las publica actualizar.cmd).
     Mia,
+    /// SamHDQ/larp-launcher: el propio launcher, LarpLauncher.exe, etiquetas `vX.Y.Z`.
+    Launcher,
 }
 
 impl Fuente {
@@ -22,6 +24,7 @@ impl Fuente {
         match self {
             Fuente::Oficial => "larpcity/larp",
             Fuente::Mia => "SamHDQ/larp",
+            Fuente::Launcher => "SamHDQ/larp-launcher",
         }
     }
     pub fn url(self) -> String {
@@ -32,12 +35,14 @@ impl Fuente {
         match self {
             Fuente::Oficial => is_nvidia_tag(tag),
             Fuente::Mia => tag.starts_with("mi-"),
+            Fuente::Launcher => tag.starts_with('v'),
         }
     }
     fn asset(self, name: &str) -> bool {
         match self {
             Fuente::Oficial => name.ends_with("-UPDATE.zip"),
             Fuente::Mia => name == "larp.exe",
+            Fuente::Launcher => name == "LarpLauncher.exe",
         }
     }
 }
@@ -106,7 +111,7 @@ pub fn latest(fuente: Fuente) -> Result<Release, String> {
     // Un archivo por fuente: las dos se consultan a la vez, cada una en su hilo.
     let tmp = std::env::temp_dir().join(format!("larp-launcher-releases-{}-{}.json", std::process::id(), fuente.repo().replace('/', "-")));
     let api = format!("https://api.github.com/repos/{}/releases?per_page=30", fuente.repo());
-    curl(&api, &tmp).map_err(|e| format!("no pude consultar GitHub: {e}"))?;
+    curl(&api, &tmp).map_err(|e| format!("No pude consultar GitHub: {e}"))?;
     let text = std::fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
     let list: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("respuesta rara de GitHub: {e}"))?;
@@ -146,6 +151,7 @@ pub fn latest(fuente: Fuente) -> Result<Release, String> {
     Err(match fuente {
         Fuente::Oficial => "no encontré ninguna versión para Windows NVIDIA".into(),
         Fuente::Mia => "todavía no hay ninguna versión publicada en tu fork".into(),
+        Fuente::Launcher => "todavía no hay ninguna versión del launcher publicada".into(),
     })
 }
 
