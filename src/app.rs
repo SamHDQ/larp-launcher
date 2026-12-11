@@ -164,7 +164,7 @@ pub struct App {
     pc_rx: Option<mpsc::Receiver<Result<pc::Pc, String>>>,
     pc: Option<Result<pc::Pc, String>>,
     /// Si el larp.exe activo (por su huella) conoce la multiplicación rápida.
-    mul_soportada: Option<(String, bool)>,
+    mul_soportada: Option<(String, bool, bool)>,
     /// La build elegida en Inicio (su carpeta); se activa al pulsar Jugar. `None`: la activa.
     elegida: Option<PathBuf>,
     /// La carpeta de versiones de antes, si el traslado falla.
@@ -1219,12 +1219,15 @@ impl App {
         let mut message = None;
         // La multiplicación rápida: si la build activa la conoce y si cada modo está preparado.
         let sha = self.active_hash.clone().unwrap_or_default();
-        if self.mul_soportada.as_ref().map(|(h, _)| h.as_str()) != Some(sha.as_str()) {
+        if self.mul_soportada.as_ref().map(|(h, _, _)| h.as_str()) != Some(sha.as_str()) {
             let tiene =
                 settings::exe_tiene(&versions::active_exe(&self.root), settings::MUL_RAPIDA);
-            self.mul_soportada = Some((sha.clone(), tiene));
+            let async_ =
+                settings::exe_tiene(&versions::active_exe(&self.root), settings::SIN_ESPERAS);
+            self.mul_soportada = Some((sha.clone(), tiene, async_));
         }
-        let mul_soportada = self.mul_soportada.as_ref().is_some_and(|(_, t)| *t);
+        let mul_soportada = self.mul_soportada.as_ref().is_some_and(|(_, t, _)| *t);
+        let esperas_soportada = self.mul_soportada.as_ref().is_some_and(|(_, _, a)| *a);
         let env_ahora = std::fs::read_to_string(self.root.join("user.env")).unwrap_or_default();
         let preparada_si = !sha.is_empty()
             && versions::preparada_con(
@@ -1350,6 +1353,10 @@ impl App {
                         "rendimiento",
                         "fps",
                         "legacy",
+                        "tirones",
+                        "pipeline",
+                        "esperas",
+                        "congel",
                     ]
                     .iter()
                     .any(|p| p.contains(filtro.as_str()) || filtro.contains(p));
@@ -1399,6 +1406,44 @@ En 38 minutos de prueba no apareció ninguna; si alguna vez lo ves, quita la cas
                             }
                         };
                         ui.label(RichText::new(texto).size(12.5).color(color));
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(esperas_soportada, |ui| {
+                                let t = RichText::new("Sin esperas por pipelines  (menos tirones)")
+                                    .strong();
+                                let t = if s.sin_esperas != s.sin_esperas_guardada {
+                                    t.color(ACCENT)
+                                } else {
+                                    t
+                                };
+                                ui.checkbox(&mut s.sin_esperas, t);
+                            });
+                            if s.sin_esperas {
+                                theme::chip(ui, "OBJETOS PUEDEN TARDAR EN SALIR", WARN);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Cuando aparece algo que el juego no había dibujado nunca en tu PC (una zona, un coche, un efecto), la gráfica necesita su «pipeline», \
+y el driver tarda entre 0,3 y 0,7 s en crearlo. Normalmente el juego se queda congelado esperándolo: en tu última partida, 15 veces, 12 segundos en total y hasta 2,6 s seguidos. \
+Con esta opción, mientras dura la partida ese objeto se omite unos instantes (como mucho 3 s) y la imagen sigue moviéndose; después aparece. \
+Las cargas, los menús y los cálculos que el juego guarda de un fotograma a otro siguen esperando, para que nada se quede mal. \
+No cambia los efectos preparados: activarla o quitarla es inmediato.",
+                            )
+                            .size(12.5)
+                            .color(MUTED),
+                        );
+                        if !esperas_soportada {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Tu build activa no tiene esta opción: hace falta una mi-version del 11/12 por la tarde o más nueva.")
+                                    .size(12.5)
+                                    .color(WARN),
+                            );
+                        }
                     });
                     ui.add_space(10.0);
                 }
@@ -2161,6 +2206,7 @@ En 38 minutos de prueba no apareció ninguna; si alguna vez lo ves, quita la cas
                     "Nueva opción en Ajustes del juego → Rendimiento avanzado: «Multiplicación rápida» (+~9 % FPS en una RTX 5050), explicada, con su riesgo (manchas negras en casos raros).",
                     "Dice si tu build activa la tiene (mi-version 0c6ff14 o más nueva) y si ese modo ya tiene los efectos preparados o tocará prepararlos en la próxima partida.",
                     "Se guarda con el botón Guardar, en user.env, sin tocar el resto del archivo.",
+                    "Nueva opción «Sin esperas por pipelines»: en partida, lo que el driver aún está creando se omite unos instantes en vez de congelar la imagen (hasta 2,6 s de congelón en la última partida). Necesita mi-version fca431d o más nueva.",
                 ],
             ),
             (

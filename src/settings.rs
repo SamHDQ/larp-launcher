@@ -625,6 +625,9 @@ pub fn game_settings_path(root: &Path) -> Option<PathBuf> {
 /// El interruptor de la multiplicación rápida en `user.env` (lo lee `bin\launch.ps1`).
 pub const MUL_RAPIDA: &str = "LARP_LEGACY_MUL_PLAIN";
 
+/// El interruptor de «sin esperas por pipelines» en `user.env`.
+pub const SIN_ESPERAS: &str = "LARP_PIPELINE_ASYNC";
+
 /// El valor de `nombre` en un `user.env` (la última línea activa `NOMBRE=valor`).
 pub fn env_valor(texto: &str, nombre: &str) -> Option<String> {
     texto
@@ -701,6 +704,8 @@ pub struct GameSettings {
     pub user_env: PathBuf,
     pub mul_rapida_guardada: bool,
     pub mul_rapida: bool,
+    pub sin_esperas_guardada: bool,
+    pub sin_esperas: bool,
 }
 
 impl GameSettings {
@@ -715,12 +720,9 @@ impl GameSettings {
             None => Vec::new(),
         };
         let user_env = root.join("user.env");
-        let mul = env_valor(
-            &fs::read_to_string(&user_env).unwrap_or_default(),
-            MUL_RAPIDA,
-        )
-        .as_deref()
-            == Some("1");
+        let env = fs::read_to_string(&user_env).unwrap_or_default();
+        let mul = env_valor(&env, MUL_RAPIDA).as_deref() == Some("1");
+        let esperas = env_valor(&env, SIN_ESPERAS).as_deref() == Some("1");
         let mut s = GameSettings {
             options,
             game,
@@ -730,6 +732,8 @@ impl GameSettings {
             user_env,
             mul_rapida_guardada: mul,
             mul_rapida: mul,
+            sin_esperas_guardada: esperas,
+            sin_esperas: esperas,
         };
         s.values = CHOICES
             .iter()
@@ -822,6 +826,7 @@ impl GameSettings {
                 .zip(&self.extra_values)
                 .any(|(o, v)| &self.guardado(&o.key) != v)
             || self.mul_rapida != self.mul_rapida_guardada
+            || self.sin_esperas != self.sin_esperas_guardada
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -852,6 +857,18 @@ impl GameSettings {
             fs::write(&self.user_env, nuevo)
                 .map_err(|e| format!("no pude guardar {}: {e}", self.user_env.display()))?;
             self.mul_rapida_guardada = self.mul_rapida;
+        }
+        if self.sin_esperas != self.sin_esperas_guardada {
+            let texto = fs::read_to_string(&self.user_env).unwrap_or_default();
+            let nuevo = env_poner(
+                &texto,
+                SIN_ESPERAS,
+                self.sin_esperas,
+                "Sin esperas por pipelines (opción de Ajustes del juego): en partida, un objeto cuyo pipeline\naún se está creando se omite unos instantes en vez de congelar la imagen.",
+            );
+            fs::write(&self.user_env, nuevo)
+                .map_err(|e| format!("no pude guardar {}: {e}", self.user_env.display()))?;
+            self.sin_esperas_guardada = self.sin_esperas;
         }
         Ok(())
     }
