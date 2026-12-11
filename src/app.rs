@@ -15,6 +15,7 @@ use crate::autoupdate;
 use crate::build;
 use crate::diag::{self, Session};
 use crate::oficial::{self, Fuente, Release};
+use crate::pc;
 use crate::play::{self, Consola};
 use crate::saves;
 use crate::settings::{self, GameSettings};
@@ -100,12 +101,13 @@ enum Page {
     Mods,
     Carpetas,
     Ajustes,
+    TuPc,
     Build,
     Diagnostico,
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.6";
+pub const LAUNCHER_VERSION: &str = "v0.8.7";
 
 pub struct App {
     root: PathBuf,
@@ -155,6 +157,9 @@ pub struct App {
     buscar_build: String,
     /// El buscador de Ajustes del juego.
     buscar_ajuste: String,
+    /// Tu PC: la detección en curso y su resultado.
+    pc_rx: Option<mpsc::Receiver<Result<pc::Pc, String>>>,
+    pc: Option<Result<pc::Pc, String>>,
     /// La build elegida en Inicio (su carpeta); se activa al pulsar Jugar. `None`: la activa.
     elegida: Option<PathBuf>,
     /// La carpeta de versiones de antes, si el traslado falla.
@@ -226,6 +231,8 @@ impl App {
             alm_confirm: None,
             buscar_build: String::new(),
             // `--buscar=texto` (para capturas): rellena el buscador de Ajustes del juego.
+            pc_rx: None,
+            pc: None,
             buscar_ajuste: std::env::args()
                 .find_map(|a| a.strip_prefix("--buscar=").map(String::from))
                 .unwrap_or_default(),
@@ -254,6 +261,7 @@ impl App {
         let start = match page {
             Some("versiones") => Page::Versiones,
             Some("ajustes") => Page::Ajustes,
+            Some("pc") => Page::TuPc,
             Some("build") => Page::Build,
             Some("diagnostico") => Page::Diagnostico,
             Some("notas") => Page::Notas,
@@ -318,6 +326,12 @@ impl App {
 
     /// Cada 2 s: si el juego sigue abierto; y si llegó el estado de la build.
     fn poll(&mut self) {
+        if let Some(rx) = &self.pc_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.pc = Some(r);
+            self.pc_rx = None;
+        }
         self.poll_general();
         if let Some(rx) = &self.build_rx {
             if let Ok(info) = rx.try_recv() {
@@ -570,6 +584,7 @@ impl App {
         }
 
         Self::group(ui, "TU JUEGO");
+        self.nav(ui, Page::TuPc, "🖥", "Tu PC", None);
         self.nav(ui, Page::Partidas, "💾", "Partidas", None);
         self.nav(ui, Page::Ajustes, "⚙", "Ajustes del juego", None);
         self.nav(ui, Page::Mods, "🧩", "Mods", None);
@@ -2044,13 +2059,22 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.7",
+                &[
+                    "Nueva página «Tu PC»: detecta procesador, gráfica (con su VRAM y driver), memoria RAM, el disco donde está el juego y la pantalla, sin contar pantallas virtuales.",
+                    "Cada componente dice si va bien, justo o si limita, y por qué en este juego, con un resumen de qué es lo que más lo frena.",
+                    "Ajustes recomendados para tu equipo, cada uno con su explicación y lo que tienes ahora; «Aplicar recomendados» los pone en Ajustes del juego para revisarlos y guardar.",
+                ],
+            ),
+            (
                 "v0.8.6",
                 &[
                     "Ajustes del juego trae todas las opciones del menú F10, leídas del propio settings.ini (si Larp añade una, aparece sola), con nombre y explicación en español.",
                     "Por apartados: Imagen, Pantalla y otros, y los gráficos del juego sin comprobar, plegados por tema (sombras, agua, texturas, luz, distancia…) con «Todas en Por defecto».",
                     "Un buscador arriba filtra toda la página; las opciones que se aplican al reiniciar llevan su etiqueta y las cambiadas sin guardar salen en color.",
                 ],
-            ),            (
+            ),
+            (
                 "v0.8.5",
                 &[
                     "Inicio: elige la build en un desplegable y pulsa Jugar; se cambia a ella al jugar, no antes. Avisa si esa build aún tiene que preparar los efectos.",
@@ -2836,6 +2860,361 @@ impl App {
                     ));
                 }
             });
+        }
+    }
+
+    // ---------------------------------------------------------------- Tu PC
+
+    fn detectar_pc(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let juego = std::fs::read_to_string(self.root.join("game-dir.txt"))
+            .ok()
+            .map(|t| PathBuf::from(t.trim().trim_start_matches('\u{feff}')))
+            .unwrap_or_else(|| self.root.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(pc::detectar(Some(&juego)));
+        });
+        self.pc_rx = Some(rx);
+    }
+
+    /// Una tarjeta de componente: icono, qué es, el veredicto y la explicación.
+    fn tarjeta_componente(
+        ui: &mut egui::Ui,
+        icon: &str,
+        que: &str,
+        nombre: &str,
+        v: &pc::Valoracion,
+    ) {
+        let (chip, color) = match v.nota {
+            pc::Nota::Bien => ("✔ VA BIEN", GOOD),
+            pc::Nota::Justo => ("● JUSTO", WARN),
+            pc::Nota::Limita => ("▲ LIMITA", BAD),
+        };
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon).size(26.0));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(que).size(12.0).color(MUTED).strong());
+                        theme::chip(ui, chip, color);
+                    });
+                    ui.label(RichText::new(nombre).size(17.0).strong());
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(&v.texto).size(13.0).color(MUTED));
+                });
+            });
+        });
+        ui.add_space(8.0);
+    }
+
+    fn page_pc(&mut self, ui: &mut egui::Ui) {
+        theme::title(
+            ui,
+            "Tu PC",
+            "Lo que tiene tu equipo, qué significa para el juego y los ajustes que mejor le van, explicados.",
+        );
+        if self.pc.is_none() && self.pc_rx.is_none() {
+            self.detectar_pc();
+        }
+        if self.pc_rx.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+            theme::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Mirando los componentes de tu PC… (unos segundos)");
+                });
+            });
+            return;
+        }
+        let pc = match self.pc.clone() {
+            Some(Ok(pc)) => pc,
+            Some(Err(e)) => {
+                theme::card(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("No pude leer los componentes: {e}")).color(BAD),
+                    );
+                });
+                if ui.button("↻  Volver a intentarlo").clicked() {
+                    self.pc = None;
+                }
+                return;
+            }
+            None => return,
+        };
+        let rec = pc::recomendar(&pc);
+        let gpu = pc.gpu.clone().unwrap_or_default();
+        let nivel = pc::nivel_gpu(&gpu);
+
+        // En resumen.
+        let notas = [
+            pc::valorar_cpu(&pc),
+            pc::valorar_gpu(&pc),
+            pc::valorar_ram(&pc),
+            pc::valorar_disco(&pc),
+        ];
+        let limita: Vec<&str> = ["el procesador", "la gráfica", "la memoria RAM", "el disco"]
+            .iter()
+            .zip(&notas)
+            .filter(|(_, v)| v.nota == pc::Nota::Limita)
+            .map(|(n, _)| *n)
+            .collect();
+        let justo: Vec<&str> = ["el procesador", "la gráfica", "la memoria RAM", "el disco"]
+            .iter()
+            .zip(&notas)
+            .filter(|(_, v)| v.nota == pc::Nota::Justo)
+            .map(|(n, _)| *n)
+            .collect();
+        let y = |v: &[&str]| match v.len() {
+            0 => String::new(),
+            1 => v[0].to_string(),
+            _ => format!("{} y {}", v[..v.len() - 1].join(", "), v[v.len() - 1]),
+        };
+        let resumen = if limita.is_empty() && justo.is_empty() {
+            "Tu PC va sobrado para este juego. Los ajustes de abajo buscan la mejor imagen."
+                .to_string()
+        } else if limita.is_empty() {
+            format!(
+                "Tu PC mueve bien el juego; va justo en {}. Abajo tienes qué hacer con cada cosa.",
+                y(&justo)
+            )
+        } else {
+            format!(
+                "Lo que más frena el juego en tu PC es {}{}. Los ajustes recomendados de abajo van a por eso: bajar la carga donde menos se nota para ganar FPS y quitar tirones.",
+                y(&limita),
+                if justo.is_empty() {
+                    String::new()
+                } else {
+                    format!("; además va justo en {}", y(&justo))
+                }
+            )
+        };
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::section(ui, "En resumen");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("↻  Volver a detectar").clicked() {
+                        self.pc = None;
+                    }
+                });
+            });
+            ui.label(RichText::new(resumen).size(15.0));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{} · build {}", pc.windows, pc.windows_build))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+        });
+        ui.add_space(12.0);
+
+        // Componentes.
+        ui.label(RichText::new("Tus componentes").size(17.0).strong());
+        ui.add_space(6.0);
+        let mut tarjetas: Vec<(&str, String, String, pc::Valoracion)> = Vec::new();
+        let mhz = if pc.cpu_mhz > 0 {
+            format!(" · {:.1} GHz", pc.cpu_mhz as f64 / 1000.0)
+        } else {
+            String::new()
+        };
+        tarjetas.push((
+            "🧠",
+            "PROCESADOR".into(),
+            format!("{}{mhz}", pc.cpu),
+            notas[0].clone(),
+        ));
+        let vram = gpu
+            .vram_mb
+            .map(|m| format!(" · {:.0} GB", m as f64 / 1024.0))
+            .unwrap_or_default();
+        let drv = if gpu.driver.is_empty() {
+            String::new()
+        } else {
+            format!(" · driver {}", gpu.driver)
+        };
+        tarjetas.push((
+            "🎮",
+            format!("GRÁFICA · GAMA {}", nivel.texto().to_uppercase()),
+            format!("{}{vram}{drv}", gpu.nombre),
+            notas[1].clone(),
+        ));
+        let modulos = match pc.ram_modulos {
+            0 => String::new(),
+            1 => " · 1 módulo".into(),
+            n => format!(" · {n} módulos"),
+        };
+        tarjetas.push((
+            "🧮",
+            "MEMORIA RAM".into(),
+            format!("{:.0} GB{modulos}", pc.ram_mb as f64 / 1024.0),
+            notas[2].clone(),
+        ));
+        let disco = pc
+            .disco_juego
+            .as_ref()
+            .map(|d| d.nombre.clone())
+            .unwrap_or_else(|| "Desconocido".into());
+        tarjetas.push(("💽", "DISCO DEL JUEGO".into(), disco, notas[3].clone()));
+        let pantalla = pc
+            .pantalla
+            .map(|(w, h, hz)| format!("{w}×{h} · {hz} Hz"))
+            .unwrap_or_else(|| "Desconocida".into());
+        tarjetas.push(("🖥", "PANTALLA".into(), pantalla, pc::valorar_pantalla(&pc)));
+        let ancho = ui
+            .available_width()
+            .min(ui.clip_rect().right() - ui.cursor().left() - 6.0);
+        let cols = if ancho >= 760.0 { 2 } else { 1 };
+        for fila in tarjetas.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                let w = (ancho - 10.0 * (cols as f32 - 1.0)) / cols as f32;
+                for (icon, que, nombre, v) in fila {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(w);
+                            Self::tarjeta_componente(ui, icon, que, nombre, v);
+                        },
+                    );
+                }
+            });
+        }
+        ui.add_space(4.0);
+
+        // Recomendados.
+        if self.settings.is_none() {
+            self.settings = Some(GameSettings::load(&self.root));
+        }
+        let consola_rec = if rec.series_s {
+            Consola::SeriesS
+        } else {
+            Consola::SeriesX
+        };
+        let mut aplicar = false;
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::section(ui, "Ajustes recomendados para tu PC");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    aplicar = ui
+                        .add(theme::primary("✨  Aplicar recomendados", 15.0))
+                        .on_hover_text("Pone estos valores en Ajustes del juego y la consola en Inicio. Los ajustes no se guardan hasta que pulses Guardar allí.")
+                        .clicked();
+                });
+            });
+            ui.label(
+                RichText::new("Pensados para el mejor equilibrio entre FPS e imagen en tu equipo. «Ahora» es lo que tienes; ✔ cuando ya coincide.")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
+            let s = self.settings.as_ref().and_then(|r| r.as_ref().ok());
+            let fila = |ui: &mut egui::Ui,
+                        nombre: &str,
+                        ahora: &str,
+                        recomendado: &str,
+                        igual: bool,
+                        por_que: &str| {
+                ui.horizontal(|ui| {
+                    let celda = |ui: &mut egui::Ui, w: f32, t: RichText| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(w, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_width(w);
+                                ui.add(egui::Label::new(t).truncate());
+                            },
+                        );
+                    };
+                    celda(ui, 220.0, RichText::new(nombre).strong());
+                    celda(
+                        ui,
+                        190.0,
+                        RichText::new(format!("Ahora: {ahora}"))
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                    let t = RichText::new(if igual {
+                        format!("✔ {recomendado}")
+                    } else {
+                        format!("→ {recomendado}")
+                    })
+                    .strong();
+                    ui.label(if igual {
+                        t.color(GOOD)
+                    } else {
+                        t.color(ACCENT)
+                    });
+                });
+                ui.label(RichText::new(por_que).size(12.5).color(MUTED));
+                ui.add_space(8.0);
+            };
+            fila(
+                ui,
+                "Consola",
+                self.config.consola.nombre(),
+                consola_rec.nombre(),
+                self.config.consola == consola_rec,
+                &rec.por_que_consola,
+            );
+            for a in &rec.ajustes {
+                let ahora = s.and_then(|s| s.valor(a.key));
+                let Some(ahora) = ahora else { continue };
+                fila(
+                    ui,
+                    &GameSettings::nombre(a.key),
+                    &GameSettings::texto_valor(a.key, &ahora),
+                    &GameSettings::texto_valor(a.key, &a.valor),
+                    ahora == a.valor,
+                    &a.por_que,
+                );
+            }
+            if let Some(s) = s {
+                let bajos = s
+                    .extra
+                    .iter()
+                    .zip(&s.extra_values)
+                    .filter(|(o, v)| o.seccion == "untested" && v.as_str() != "default")
+                    .count();
+                if bajos > 0 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "ℹ  Tienes {bajos} gráficos «sin comprobar» cambiados a mano (en Ajustes del juego, abajo del todo). No se sabe qué hacen en PC, así que no los toco: si notas peor imagen sin ganar FPS, ponlos todos en «Por defecto» con su botón."
+                        ))
+                        .size(12.5)
+                        .color(WARN),
+                    );
+                }
+            }
+        });
+        if aplicar {
+            let mut cambiados = 0;
+            if let Some(Ok(s)) = self.settings.as_mut() {
+                for a in &rec.ajustes {
+                    if s.valor(a.key).as_deref() != Some(a.valor.as_str())
+                        && s.poner(a.key, &a.valor)
+                    {
+                        cambiados += 1;
+                    }
+                }
+            }
+            if self.config.consola != consola_rec {
+                self.config.consola = consola_rec;
+                self.save_config();
+                cambiados += 1;
+            }
+            self.say(
+                true,
+                if cambiados == 0 {
+                    "Ya tenías todo como se recomienda.".to_string()
+                } else {
+                    format!("{cambiados} ajustes cambiados. Revísalos y pulsa Guardar.")
+                },
+            );
+            // Sin `open_page`: recargaría los ajustes del archivo y se perderían los aplicados.
+            self.page = Page::Ajustes;
+            self.buscar_ajuste.clear();
         }
     }
 
@@ -3781,7 +4160,10 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-                if let Some(y) = self.scroll_inicial.take() {
+                // En Tu PC, después de detectar: antes la página es corta y el salto se perdería.
+                let esperando =
+                    self.page == Page::TuPc && (self.pc_rx.is_some() || self.pc.is_none());
+                if !esperando && let Some(y) = self.scroll_inicial.take() {
                     area = area.vertical_scroll_offset(y);
                 }
                 area.show(ui, |ui| match self.page {
@@ -3795,6 +4177,7 @@ impl eframe::App for App {
                     Page::Carpetas => self.page_carpetas(ui),
                     Page::Versiones => self.page_versiones(ui),
                     Page::Ajustes => self.page_ajustes(ui),
+                    Page::TuPc => self.page_pc(ui),
                     Page::Build => self.page_build(ui),
                     Page::Diagnostico => self.page_diagnostico(ui),
                     Page::General => self.page_general(ui),

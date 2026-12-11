@@ -662,6 +662,49 @@ impl GameSettings {
         Ok(s)
     }
 
+    /// El valor en pantalla de un ajuste, por su clave (de los principales o del F10).
+    pub fn valor(&self, key: &str) -> Option<String> {
+        if let Some(i) = CHOICES.iter().position(|c| c.key == key) {
+            return self.values.get(i).cloned();
+        }
+        let i = self.extra.iter().position(|o| o.key == key)?;
+        self.extra_values.get(i).cloned()
+    }
+
+    /// Cambia en pantalla un ajuste por su clave; `false` si no existe.
+    pub fn poner(&mut self, key: &str, valor: &str) -> bool {
+        if let Some(i) = CHOICES.iter().position(|c| c.key == key) {
+            self.values[i] = valor.to_string();
+            return true;
+        }
+        match self.extra.iter().position(|o| o.key == key) {
+            Some(i) => {
+                self.extra_values[i] = valor.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Nombre en español y texto de un valor, para cualquier ajuste.
+    pub fn nombre(key: &str) -> String {
+        CHOICES
+            .iter()
+            .find(|c| c.key == key)
+            .map(|c| c.label.to_string())
+            .or_else(|| en_espanol(key).map(|(n, _)| n.to_string()))
+            .unwrap_or_else(|| key.to_string())
+    }
+
+    pub fn texto_valor(key: &str, valor: &str) -> String {
+        CHOICES
+            .iter()
+            .find(|c| c.key == key)
+            .and_then(|c| c.options.iter().find(|(v, _)| *v == valor))
+            .map(|(_, l)| l.to_string())
+            .unwrap_or_else(|| valor_es(valor))
+    }
+
     /// El valor de una opción del F10 en el archivo.
     pub fn guardado(&self, key: &str) -> String {
         self.game

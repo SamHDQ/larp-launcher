@@ -7,6 +7,7 @@ mod autoupdate;
 mod build;
 mod diag;
 mod oficial;
+mod pc;
 mod play;
 mod saves;
 mod settings;
