@@ -221,9 +221,125 @@ pub fn import_loose(root: &Path) -> Vec<String> {
     done
 }
 
+/// De dónde viene una build, para su etiqueta en la lista.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tipo {
+    /// Descargada de LarpCity (`oficial` = vX.Y.Z).
+    Oficial,
+    /// Descargada de nuestro fork (`oficial` = mi-…).
+    Nuestra,
+    /// Una build de prueba (su nombre empieza por PRUEBA).
+    Prueba,
+    /// Cualquier otra: añadida a mano, guardada al cambiar…
+    Propia,
+}
+
+impl Tipo {
+    pub fn de(info: &Info) -> Tipo {
+        if info.nombre.to_uppercase().starts_with("PRUEBA") {
+            Tipo::Prueba
+        } else {
+            match info.oficial.as_deref() {
+                Some(t) if t.starts_with("mi-") => Tipo::Nuestra,
+                Some(t) if t.starts_with('v') => Tipo::Oficial,
+                _ => Tipo::Propia,
+            }
+        }
+    }
+    pub fn texto(self) -> &'static str {
+        match self {
+            Tipo::Oficial => "OFICIAL",
+            Tipo::Nuestra => "NUESTRA",
+            Tipo::Prueba => "PRUEBA",
+            Tipo::Propia => "PROPIA",
+        }
+    }
+}
+
+/// Las builds en el orden de las listas: la activa primero, después de la más nueva a la más vieja.
+pub fn orden(versions: &[Version], activa: Option<&str>) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..versions.len()).collect();
+    idx.sort_by(|&a, &b| {
+        let (va, vb) = (&versions[a].info, &versions[b].info);
+        let (aa, ab) = (Some(va.sha256.as_str()) == activa, Some(vb.sha256.as_str()) == activa);
+        ab.cmp(&aa).then_with(|| vb.fecha.cmp(&va.fecha))
+    });
+    idx
+}
+
+/// La clave con la que `bin\launch.ps1` apunta una build preparada en `bin\preparado.txt`: la
+/// huella del exe y, detrás, los interruptores de `user.env` que cambian la traducción, como allí.
+pub fn clave_preparada(sha: &str, user_env: &str) -> String {
+    let mut vars = std::collections::HashMap::new();
+    for line in user_env.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let v = v.trim().trim_matches('"').trim_matches('\'').trim();
+            vars.insert(k.trim().to_string(), v.to_string());
+        }
+    }
+    let mut key = sha.to_uppercase();
+    for name in ["LARP_HOST_FLOAT", "LARP_SHADER_OPT", "LARP_LEGACY_MUL_PLAIN"] {
+        if let Some(v) = vars.get(name).filter(|v| !v.is_empty()) {
+            key.push_str(&format!("+{name}={v}"));
+        }
+    }
+    key
+}
+
+/// Si la build con esta huella ya tiene los efectos preparados con el `user.env` de ahora.
+pub fn preparada(root: &Path, sha: &str) -> bool {
+    let env = fs::read_to_string(root.join("user.env")).unwrap_or_default();
+    let key = clave_preparada(sha, &env);
+    fs::read_to_string(root.join("bin").join("preparado.txt"))
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.split_whitespace().next().is_some_and(|h| h.eq_ignore_ascii_case(&key)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v(nombre: &str, fecha: &str, sha: &str, oficial: Option<&str>) -> Version {
+        Version {
+            dir: PathBuf::from(nombre),
+            info: Info { nombre: nombre.into(), descripcion: String::new(), fecha: fecha.into(), sha256: sha.into(), oficial: oficial.map(Into::into) },
+        }
+    }
+
+    #[test]
+    fn builds_list_the_active_one_first_then_newest() {
+        let list = [v("a", "2026-12-01 10:00", "A", None), v("b", "2026-12-10 10:00", "B", None), v("c", "2026-12-05 10:00", "C", None)];
+        assert_eq!(orden(&list, Some("C")), [2, 1, 0]);
+        assert_eq!(orden(&list, None), [1, 2, 0]);
+    }
+
+    #[test]
+    fn each_build_gets_its_kind() {
+        assert_eq!(Tipo::de(&v("Oficial v1.3.1-rc.4", "", "", Some("v1.3.1-rc.4")).info), Tipo::Oficial);
+        assert_eq!(Tipo::de(&v("mi-version c87b29e", "", "", Some("mi-2026.12.10-c87b29e")).info), Tipo::Nuestra);
+        assert_eq!(Tipo::de(&v("PRUEBA mul simple", "", "", None).info), Tipo::Prueba);
+        assert_eq!(Tipo::de(&v("main + heaps", "", "", None).info), Tipo::Propia);
+    }
+
+    #[test]
+    fn the_prepared_key_follows_launch_ps1() {
+        let env = "# LARP_HOST_FLOAT=1\nLARP_LEGACY_MUL_PLAIN=1\nLARP_CARD_TIMES=1\n";
+        assert_eq!(clave_preparada("abc", env), "ABC+LARP_LEGACY_MUL_PLAIN=1");
+        assert_eq!(clave_preparada("abc", ""), "ABC");
+        let root = temp_root("preparada");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin").join("preparado.txt"), "ABC porbuild\nDEF+LARP_LEGACY_MUL_PLAIN=1 porbuild\n").unwrap();
+        assert!(preparada(&root, "abc"));
+        fs::write(root.join("user.env"), env).unwrap();
+        assert!(!preparada(&root, "abc"));
+        assert!(preparada(&root, "def"));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     fn temp_root(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("larp-launcher-test-{tag}-{}", std::process::id()));

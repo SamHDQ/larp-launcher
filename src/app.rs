@@ -34,9 +34,6 @@ struct Config {
     /// Actualizar solo el propio launcher (SamHDQ/larp-launcher).
     #[serde(default = "si")]
     auto_launcher: bool,
-    /// Si el menú muestra desplegadas las versiones guardadas.
-    #[serde(default = "si")]
-    menu_versiones: bool,
     /// Carpetas elegidas en Ajustes generales (también las leen versions.rs y los scripts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carpeta_versiones: Option<String>,
@@ -77,7 +74,6 @@ impl Default for Config {
             auto_oficial: true,
             auto_mia: true,
             auto_launcher: true,
-            menu_versiones: true,
             carpeta_versiones: None,
             carpeta_cache: None,
         }
@@ -103,10 +99,7 @@ enum Page {
     General,
 }
 
-/// Cuántas versiones guardadas (además de la activa) muestra el menú; el resto, en «Ver todas».
-const MENU_VERSIONES: usize = 4;
-
-pub const LAUNCHER_VERSION: &str = "v0.8.4";
+pub const LAUNCHER_VERSION: &str = "v0.8.5";
 
 pub struct App {
     root: PathBuf,
@@ -152,6 +145,10 @@ pub struct App {
     alm_ocupado: Option<String>,
     /// Botón que espera confirmación (por su clave).
     alm_confirm: Option<String>,
+    /// El buscador de la página Builds.
+    buscar_build: String,
+    /// La build elegida en Inicio (su carpeta); se activa al pulsar Jugar. `None`: la activa.
+    elegida: Option<PathBuf>,
     /// La carpeta de versiones de antes, si el traslado falla.
     alm_revert_versiones: Option<Option<String>>,
     upd_rx: Option<mpsc::Receiver<autoupdate::Msg>>,
@@ -218,6 +215,8 @@ impl App {
             alm_rx: None,
             alm_ocupado: None,
             alm_confirm: None,
+            buscar_build: String::new(),
+            elegida: None,
             alm_revert_versiones: None,
             upd_rx: None,
             upd_ultima: None,
@@ -434,30 +433,6 @@ impl App {
         r
     }
 
-    /// La versión activa en el menú: una tarjeta con «EN USO» encima del nombre.
-    fn version_activa(&self, ui: &mut egui::Ui, selected: bool, name: &str) -> egui::Response {
-        let w = ui.available_width();
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 44.0), egui::Sense::click());
-        let r = r.on_hover_text(name);
-        let p = ui.painter_at(rect);
-        let (fill, stroke) = if selected {
-            (theme::ACCENT_DIM, Stroke::new(1.0, ACCENT))
-        } else if r.hovered() {
-            (theme::CARD_HI, Stroke::new(1.0, GOOD.gamma_multiply(0.5)))
-        } else {
-            (theme::CARD, Stroke::new(1.0, GOOD.gamma_multiply(0.35)))
-        };
-        p.rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
-        p.circle_filled(egui::pos2(rect.left() + 17.0, rect.top() + 14.0), 3.5, GOOD);
-        p.text(egui::pos2(rect.left() + 28.0, rect.top() + 14.0), egui::Align2::LEFT_CENTER, "EN USO", egui::FontId::proportional(10.5), GOOD);
-        let color = if selected { Color32::WHITE } else { theme::TEXT };
-        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(14.5), color);
-        job.wrap = egui::text::TextWrapping { max_width: w - 22.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        p.galley(egui::pos2(rect.left() + 11.0, rect.top() + 23.0), g, color);
-        r
-    }
-
     /// Un apartado del menú.
     fn nav(&mut self, ui: &mut egui::Ui, page: Page, icon: &str, name: &str, badge: Option<(&str, Color32)>) {
         if Self::nav_row(ui, self.page == page, icon, name, badge, 32.0).clicked() {
@@ -500,53 +475,19 @@ impl App {
         self.nav(ui, Page::Notas, "📰", "Notas de la versión", None);
 
         Self::group(ui, "JUGAR");
-        for (i, icon) in [(0, "⭐"), (1, "🛠")] {
-            let badge = if self.canales[i].progress.is_some() {
-                Some(("⏳", WARN))
-            } else if self.canal_nueva(i) {
-                Some(("NUEVA", GOOD))
-            } else {
-                None
-            };
-            let titulo = self.canales[i].titulo().to_string();
-            self.nav(ui, Page::Canal(i), icon, &titulo, badge);
+        // Un solo botón: la lista de builds, las fuentes y cada build están dentro.
+        let badge = if self.canales.iter().any(|c| c.progress.is_some()) {
+            Some(("⏳", WARN))
+        } else if (0..self.canales.len()).any(|i| self.canal_nueva(i)) {
+            Some(("NUEVA", GOOD))
+        } else {
+            None
+        };
+        let dentro = matches!(self.page, Page::Versiones | Page::Canal(_) | Page::Lanzar(_) | Page::Anadir);
+        let texto = format!("Builds ({})", self.versions.len());
+        if Self::nav_row(ui, dentro, "🚀", &texto, badge, 32.0).clicked() {
+            self.open_page(Page::Versiones);
         }
-
-        // Versiones guardadas: la activa siempre a la vista; las demás, las más recientes primero.
-        let activa = self.versions.iter().position(|v| self.active_hash.as_deref() == Some(v.info.sha256.as_str()));
-        let mut otras: Vec<usize> = (0..self.versions.len()).filter(|&i| Some(i) != activa).collect();
-        otras.sort_by(|&a, &b| self.versions[b].info.fecha.cmp(&self.versions[a].info.fecha));
-        Self::group(ui, "VERSIONES");
-        if let Some(i) = activa {
-            let name = self.versions[i].info.nombre.clone();
-            if self.version_activa(ui, self.page == Page::Lanzar(i), &name).clicked() {
-                self.open_page(Page::Lanzar(i));
-            }
-            ui.add_space(2.0);
-        }
-        let abiertas = self.config.menu_versiones;
-        let flecha = if abiertas { "▾" } else { "▸" };
-        let texto = format!("Guardadas ({})", otras.len());
-        if Self::nav_row(ui, false, flecha, &texto, None, 26.0).clicked() {
-            self.config.menu_versiones = !abiertas;
-            self.save_config();
-        }
-        if abiertas {
-            for &i in otras.iter().take(MENU_VERSIONES) {
-                let name = self.versions[i].info.nombre.clone();
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        if Self::nav_row(ui, self.page == Page::Lanzar(i), "·", &name, None, 26.0).clicked() {
-                            self.open_page(Page::Lanzar(i));
-                        }
-                    });
-                });
-            }
-        }
-        let total = self.versions.len();
-        self.nav(ui, Page::Versiones, "🗂", &format!("Ver todas ({total})"), None);
-        self.nav(ui, Page::Anadir, "➕", "Añadir build", None);
 
         Self::group(ui, "TU JUEGO");
         self.nav(ui, Page::Partidas, "💾", "Partidas", None);
@@ -599,17 +540,60 @@ impl App {
 
     fn page_inicio(&mut self, ui: &mut egui::Ui) {
         theme::title(ui, "Inicio", "Elige consola y a jugar.");
+        // La build elegida: la de `elegida` si sigue guardada; si no, la activa.
+        if self.elegida.as_ref().is_some_and(|d| !self.versions.iter().any(|v| &v.dir == d)) {
+            self.elegida = None;
+        }
+        let activa_i = self.versions.iter().position(|v| self.active_hash.as_deref() == Some(v.info.sha256.as_str()));
+        let sel_i = match &self.elegida {
+            Some(d) => self.versions.iter().position(|v| &v.dir == d),
+            None => activa_i,
+        };
         theme::card(ui, |ui| {
+            ui.label(RichText::new("BUILD").size(12.0).color(MUTED).strong());
+            let texto_de = |v: &Version, activa: bool| {
+                format!("{}{}   ·   {}", if activa { "● " } else { "" }, v.info.nombre, versions::Tipo::de(&v.info).texto())
+            };
+            let actual = match sel_i {
+                Some(i) => texto_de(&self.versions[i], Some(i) == activa_i),
+                None => "Sin guardar (la que hay en bin)".to_string(),
+            };
+            let mut nueva: Option<usize> = None;
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("VERSIÓN ACTIVA").size(12.0).color(MUTED).strong());
-                    let name = self.active_version().map(|v| v.info.nombre.clone()).unwrap_or_else(|| "Sin guardar".into());
-                    ui.label(RichText::new(name).size(20.0).strong());
-                    if let Some(v) = self.active_version() {
-                        ui.label(RichText::new(&v.info.descripcion).color(MUTED));
-                    }
+                ui.add_enabled_ui(!self.running, |ui| {
+                    egui::ComboBox::from_id_salt("build_inicio")
+                        .selected_text(RichText::new(actual).size(16.0))
+                        .width(460.0)
+                        .height(420.0)
+                        .show_ui(ui, |ui| {
+                            for i in versions::orden(&self.versions, self.active_hash.as_deref()) {
+                                let t = texto_de(&self.versions[i], Some(i) == activa_i);
+                                if ui.selectable_label(Some(i) == sel_i, t).clicked() {
+                                    nueva = Some(i);
+                                }
+                            }
+                        })
+                        .response
+                        .on_disabled_hover_text("Cierra el juego para cambiar de build");
                 });
+                if let Some(i) = sel_i
+                    && ui.button("⚙  Configurar").on_hover_text("Abrir la página de esta build").clicked()
+                {
+                    self.open_page(Page::Lanzar(i));
+                }
             });
+            if let Some(i) = nueva {
+                self.elegida = if Some(i) == activa_i { None } else { Some(self.versions[i].dir.clone()) };
+            }
+            if let Some(i) = sel_i {
+                let v = &self.versions[i];
+                if !v.info.descripcion.is_empty() {
+                    let mut job = egui::text::LayoutJob::simple(v.info.descripcion.clone(), egui::FontId::proportional(13.0), MUTED, ui.available_width());
+                    job.wrap.max_rows = 2;
+                    job.wrap.overflow_character = Some('…');
+                    ui.label(job).on_hover_text(&v.info.descripcion);
+                }
+            }
             ui.add_space(14.0);
             ui.label(RichText::new("CONSOLA").size(12.0).color(MUTED).strong());
             ui.horizontal(|ui| {
@@ -650,6 +634,20 @@ impl App {
                     self.boton_detener(ui, 60.0, false);
                 }
             });
+            let cambia = self.elegida.is_some() && sel_i != activa_i;
+            if jugar && cambia && let Some(i) = sel_i {
+                let v = self.versions[i].clone();
+                match versions::activate(&self.root, &v) {
+                    Ok(()) => {
+                        self.elegida = None;
+                        self.refresh();
+                    }
+                    Err(e) => {
+                        jugar = false;
+                        self.say(false, format!("No se pudo cambiar a «{}»: {e}", v.info.nombre));
+                    }
+                }
+            }
             if jugar {
                 match play::start(&self.root, self.config.consola) {
                     Ok(child) => {
@@ -659,11 +657,26 @@ impl App {
                     Err(e) => self.say(false, format!("No se pudo arrancar: {e}")),
                 }
             }
-            ui.label(
-                RichText::new("Con una versión nueva, primero se preparan los efectos gráficos: el juego se abre y se cierra solo una vez.")
-                    .size(12.5)
-                    .color(MUTED),
-            );
+            if !self.running {
+                if cambia && let Some(i) = sel_i {
+                    ui.label(
+                        RichText::new(format!("Al pulsar Jugar se cambia a «{}» (la de ahora queda guardada).", self.versions[i].info.nombre))
+                            .size(12.5)
+                            .color(ACCENT),
+                    );
+                }
+                let sha = match sel_i {
+                    Some(i) => self.versions[i].info.sha256.clone(),
+                    None => self.active_hash.clone().unwrap_or_default(),
+                };
+                if !sha.is_empty() && !versions::preparada(&self.root, &sha) {
+                    ui.label(
+                        RichText::new("⏳ La primera partida con esta build prepara los efectos gráficos: tarda unos minutos y el juego se abre y se cierra solo una vez.")
+                            .size(12.5)
+                            .color(WARN),
+                    );
+                }
+            }
         });
         ui.add_space(12.0);
         let last = self.sessions().first().cloned();
@@ -702,68 +715,158 @@ impl App {
 
     // ---------------------------------------------------------------- Versiones
 
+    /// Una build en la cuadrícula: nombre, fecha, etiquetas y el principio de su descripción.
+    fn tarjeta_build(&self, ui: &mut egui::Ui, i: usize, w: f32) -> egui::Response {
+        let v = &self.versions[i];
+        let activa = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
+        let tipo = versions::Tipo::de(&v.info);
+        let color_tipo = match tipo {
+            versions::Tipo::Oficial => theme::TEXT,
+            versions::Tipo::Nuestra => ACCENT,
+            versions::Tipo::Prueba => WARN,
+            versions::Tipo::Propia => MUTED,
+        };
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 118.0), egui::Sense::click());
+        let r = r
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("{}\nSHA-256: {}", v.info.nombre, v.info.sha256));
+        let p = ui.painter_at(rect);
+        let fill = if r.hovered() { theme::CARD_HI } else { theme::CARD };
+        let stroke = if activa {
+            Stroke::new(1.5, GOOD)
+        } else if r.hovered() {
+            Stroke::new(1.0, ACCENT)
+        } else {
+            Stroke::new(1.0, LINE)
+        };
+        p.rect(rect, CornerRadius::same(12), fill, stroke, egui::StrokeKind::Inside);
+        let inner = rect.shrink(14.0);
+        let mut x = inner.left();
+        let chip = |x: &mut f32, text: &str, c: Color32| {
+            let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(10.5), c);
+            let bw = g.size().x + 12.0;
+            let br = egui::Rect::from_min_size(egui::pos2(*x, inner.top()), egui::vec2(bw, 18.0));
+            p.rect_filled(br, CornerRadius::same(9), c.gamma_multiply(0.16));
+            p.galley(br.center() - g.size() / 2.0, g, c);
+            *x += bw + 6.0;
+        };
+        if activa {
+            chip(&mut x, "● EN USO", GOOD);
+        }
+        chip(&mut x, tipo.texto(), color_tipo);
+        let texto = |t: &str, font: egui::FontId, color: Color32, y: f32, filas: usize| {
+            let mut job = egui::text::LayoutJob::simple(t.to_string(), font, color, inner.width());
+            job.wrap = egui::text::TextWrapping { max_width: inner.width(), max_rows: filas, break_anywhere: false, overflow_character: Some('…') };
+            let g = p.layout_job(job);
+            let h = g.size().y;
+            p.galley(egui::pos2(inner.left(), y), g, color);
+            h
+        };
+        let mut y = inner.top() + 26.0;
+        y += texto(&v.info.nombre, egui::FontId::proportional(16.0), theme::TEXT, y, 1) + 2.0;
+        y += texto(&v.info.fecha, egui::FontId::proportional(12.0), MUTED, y, 1) + 4.0;
+        if !v.info.descripcion.is_empty() {
+            texto(&v.info.descripcion, egui::FontId::proportional(12.0), MUTED, y, 2);
+        }
+        r
+    }
+
     fn page_versiones(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Versiones", "Cada versión es un larp.exe guardado. Activa una para jugar con ella; la anterior se guarda sola.");
-        let mut activate: Option<Version> = None;
-        let mut delete: Option<Version> = None;
-        let versions = self.versions.clone();
-        for v in &versions {
-            let is_active = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
-            egui::Frame::new()
-                .fill(theme::CARD)
-                .stroke(Stroke::new(if is_active { 1.5 } else { 1.0 }, if is_active { GOOD } else { LINE }))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(14))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+        // Lo que de verdad se ve de la página: el ancho disponible puede pasar del borde visible.
+        let ancho = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 6.0).max(300.0);
+        ui.set_max_width(ancho);
+        theme::title(ui, "Builds", "Todas tus builds de Larp. Pulsa una para jugar con ella, activarla, renombrarla o borrarla.");
+
+        // Las dos fuentes de builds nuevas.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let w = ((ancho - 10.0) / 2.0).max(200.0);
+            for (i, icon) in [(0, "⭐"), (1, "🛠")] {
+                let c = &self.canales[i];
+                let (estado, color) = if let Some(p) = &c.progress {
+                    (format!("⏳ {p}"), WARN)
+                } else if self.canal_nueva(i) {
+                    let tag = match &c.latest {
+                        Some(Ok(r)) => r.tag.clone(),
+                        _ => String::new(),
+                    };
+                    (format!("Nueva: {tag} · pulsa para instalarla"), GOOD)
+                } else {
+                    match &c.latest {
+                        Some(Ok(r)) => (format!("Tienes la última ({})", r.tag), MUTED),
+                        Some(Err(_)) => ("No se pudo consultar GitHub".to_string(), BAD),
+                        None => ("Consultando GitHub…".to_string(), MUTED),
+                    }
+                };
+                let titulo = c.titulo();
+                let sub = if i == 0 { "Versiones oficiales de LarpCity" } else { "Tu fork: lo oficial más nuestros arreglos" };
+                let r = egui::Frame::new()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(1.0, if color == GOOD { GOOD } else { LINE }))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 30.0);
+                        ui.set_max_width(w - 30.0);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&v.info.nombre).size(16.5).strong());
-                                if is_active {
-                                    theme::chip(ui, "ACTIVA", GOOD);
-                                }
+                                ui.label(RichText::new(icon).size(20.0));
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(titulo).size(16.0).strong());
+                                    ui.label(RichText::new(sub).size(12.0).color(MUTED));
+                                });
                             });
-                            ui.label(RichText::new(&v.info.fecha).size(12.5).color(MUTED));
-                            if !v.info.descripcion.is_empty() {
-                                ui.label(RichText::new(&v.info.descripcion).color(MUTED));
-                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(estado).size(12.5).color(color));
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !is_active {
-                                if self.confirm_delete.as_ref() == Some(&v.dir) {
-                                    if ui.button(RichText::new("¿Seguro? Borrar").color(BAD)).clicked() {
-                                        delete = Some(v.clone());
-                                    }
-                                } else if ui.button("🗑").on_hover_text("Borrar esta versión").clicked() {
-                                    self.confirm_delete = Some(v.dir.clone());
-                                }
-                                let b = theme::primary("Activar", 15.0);
-                                if ui.add_enabled(!self.running, b).on_disabled_hover_text("Cierra el juego primero").clicked() {
-                                    activate = Some(v.clone());
-                                }
-                            }
-                        });
-                    });
-                })
-                .response
-                .on_hover_text(format!("SHA-256: {}", v.info.sha256));
-            ui.add_space(8.0);
-        }
-        if let Some(v) = activate {
-            match versions::activate(&self.root, &v) {
-                Ok(()) => self.say(true, format!("Activada «{}». La próxima partida la usará.", v.info.nombre)),
-                Err(e) => self.say(false, format!("No se pudo activar: {e}")),
+                    })
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.clicked() {
+                    self.open_page(Page::Canal(i));
+                }
             }
-            self.refresh();
+        });
+        ui.add_space(14.0);
+
+        // Buscador y añadir.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Guardadas ({})", self.versions.len())).size(17.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(theme::primary("➕  Añadir build", 14.0)).clicked() {
+                    self.open_page(Page::Anadir);
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.buscar_build).hint_text("🔍 Buscar por nombre").desired_width(220.0));
+            });
+        });
+        ui.add_space(8.0);
+
+        let filtro = self.buscar_build.trim().to_lowercase();
+        let orden: Vec<usize> = versions::orden(&self.versions, self.active_hash.as_deref())
+            .into_iter()
+            .filter(|&i| filtro.is_empty() || self.versions[i].info.nombre.to_lowercase().contains(&filtro))
+            .collect();
+        if orden.is_empty() {
+            ui.label(RichText::new("Ninguna build con ese nombre.").color(MUTED));
         }
-        if let Some(v) = delete {
-            self.confirm_delete = None;
-            match versions::delete(&self.root, &v) {
-                Ok(()) => self.say(true, format!("Borrada «{}».", v.info.nombre)),
-                Err(e) => self.say(false, format!("No se pudo borrar: {e}")),
-            }
-            self.refresh();
+        let gap = 10.0;
+        let cols = ((ancho / 300.0).floor() as usize).clamp(1, 4);
+        let card_w = (ancho - gap * (cols as f32 - 1.0)) / cols as f32;
+        let mut abrir = None;
+        for fila in orden.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &i in fila {
+                    if self.tarjeta_build(ui, i, card_w).clicked() {
+                        abrir = Some(i);
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(i) = abrir {
+            self.open_page(Page::Lanzar(i));
         }
         if self.active_version().is_none() {
             theme::card(ui, |ui| {
@@ -1232,6 +1335,13 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.5",
+                &[
+                    "Inicio: elige la build en un desplegable y pulsa Jugar; se cambia a ella al jugar, no antes. Avisa si esa build aún tiene que preparar los efectos.",
+                    "El menú tiene un solo botón «Builds»: dentro están las fuentes (Larp original, Nuestra build), todas tus builds en tarjetas con su etiqueta (EN USO, OFICIAL, NUESTRA, PRUEBA, PROPIA), un buscador y «Añadir build».",
+                    "Cada build tiene su página para jugar, activar, renombrar o borrar, con «← Builds» para volver.",
+                ],
+            ),            (
                 "v0.8.4",
                 &[
                     "Menú lateral reorganizado: secciones Jugar, Versiones, Tu juego y Avanzado con su separador; etiquetas a la derecha (NUEVA, ⏳).",
@@ -1386,7 +1496,19 @@ impl App {
         }
     }
 
+    /// El enlace de vuelta a la lista de builds, encima del título.
+    fn volver_builds(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add(egui::Button::new(RichText::new("←  Builds").size(13.0).color(MUTED)).frame(false))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.open_page(Page::Versiones);
+        }
+    }
+
     fn page_canal(&mut self, ui: &mut egui::Ui, i: usize) {
+        self.volver_builds(ui);
         let fuente = self.canales[i].fuente;
         let (title, sub, label_last, label_mine, auto_text) = match fuente {
             Fuente::Oficial => (
@@ -1523,6 +1645,7 @@ impl App {
     // ---------------------------------------------------------------- Añadir build
 
     fn page_anadir(&mut self, ui: &mut egui::Ui) {
+        self.volver_builds(ui);
         theme::title(ui, "Añadir build", "Guarda cualquier larp.exe como versión: una descargada, una compilada a mano o la de otra carpeta.");
         let mut add = false;
         theme::card(ui, |ui| {
@@ -1680,7 +1803,13 @@ impl App {
             return;
         };
         let active = self.active_hash.as_deref() == Some(v.info.sha256.as_str());
-        theme::title(ui, &v.info.nombre, &format!("Guardada el {}", v.info.fecha));
+        self.volver_builds(ui);
+        let lista = if versions::preparada(&self.root, &v.info.sha256) {
+            "efectos ya preparados"
+        } else {
+            "la primera partida preparará los efectos (unos minutos)"
+        };
+        theme::title(ui, &v.info.nombre, &format!("{} · Guardada el {} · {lista}", versions::Tipo::de(&v.info).texto(), v.info.fecha));
         if self.editing.as_ref() == Some(&v.dir) {
             let mut done = None;
             theme::card(ui, |ui| {
