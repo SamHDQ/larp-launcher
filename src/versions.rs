@@ -352,8 +352,16 @@ pub fn clave_preparada(sha: &str, user_env: &str) -> String {
 
 /// Si la build con esta huella ya tiene los efectos preparados con el `user.env` de ahora.
 pub fn preparada(root: &Path, sha: &str) -> bool {
-    let env = fs::read_to_string(root.join("user.env")).unwrap_or_default();
-    let key = clave_preparada(sha, &env);
+    preparada_con(
+        root,
+        sha,
+        &fs::read_to_string(root.join("user.env")).unwrap_or_default(),
+    )
+}
+
+/// Lo mismo con el texto de un `user.env` dado (para saber si un cambio obligará a preparar).
+pub fn preparada_con(root: &Path, sha: &str, env: &str) -> bool {
+    let key = clave_preparada(sha, env);
     fs::read_to_string(root.join("bin").join("preparado.txt"))
         .unwrap_or_default()
         .lines()

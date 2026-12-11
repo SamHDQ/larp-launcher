@@ -107,7 +107,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.8";
+pub const LAUNCHER_VERSION: &str = "v0.8.9";
 
 pub struct App {
     root: PathBuf,
@@ -163,6 +163,8 @@ pub struct App {
     /// Tu PC: la detección en curso y su resultado.
     pc_rx: Option<mpsc::Receiver<Result<pc::Pc, String>>>,
     pc: Option<Result<pc::Pc, String>>,
+    /// Si el larp.exe activo (por su huella) conoce la multiplicación rápida.
+    mul_soportada: Option<(String, bool)>,
     /// La build elegida en Inicio (su carpeta); se activa al pulsar Jugar. `None`: la activa.
     elegida: Option<PathBuf>,
     /// La carpeta de versiones de antes, si el traslado falla.
@@ -235,6 +237,7 @@ impl App {
             buscar_build: String::new(),
             // `--buscar=texto` (para capturas): rellena el buscador de Ajustes del juego.
             pc_rx: None,
+            mul_soportada: None,
             sel_copias: Default::default(),
             confirm_papelera: false,
             pc: None,
@@ -1214,6 +1217,27 @@ impl App {
         }
         let running = self.running;
         let mut message = None;
+        // La multiplicación rápida: si la build activa la conoce y si cada modo está preparado.
+        let sha = self.active_hash.clone().unwrap_or_default();
+        if self.mul_soportada.as_ref().map(|(h, _)| h.as_str()) != Some(sha.as_str()) {
+            let tiene =
+                settings::exe_tiene(&versions::active_exe(&self.root), settings::MUL_RAPIDA);
+            self.mul_soportada = Some((sha.clone(), tiene));
+        }
+        let mul_soportada = self.mul_soportada.as_ref().is_some_and(|(_, t)| *t);
+        let env_ahora = std::fs::read_to_string(self.root.join("user.env")).unwrap_or_default();
+        let preparada_si = !sha.is_empty()
+            && versions::preparada_con(
+                &self.root,
+                &sha,
+                &settings::env_poner(&env_ahora, settings::MUL_RAPIDA, true, ""),
+            );
+        let preparada_no = !sha.is_empty()
+            && versions::preparada_con(
+                &self.root,
+                &sha,
+                &settings::env_poner(&env_ahora, settings::MUL_RAPIDA, false, ""),
+            );
         match self.settings.as_mut().unwrap() {
             Err(e) => {
                 ui.label(RichText::new(e.as_str()).color(BAD));
@@ -1317,6 +1341,68 @@ impl App {
                     ui.add_space(10.0);
                 }
 
+                // Opciones del emulador que no están en el F10.
+                let ve_mul = filtro.is_empty()
+                    || [
+                        "multiplic",
+                        "rápida",
+                        "rapida",
+                        "rendimiento",
+                        "fps",
+                        "legacy",
+                    ]
+                    .iter()
+                    .any(|p| p.contains(filtro.as_str()) || filtro.contains(p));
+                if ve_mul {
+                    theme::card(ui, |ui| {
+                        theme::section(ui, "Rendimiento avanzado (emulador)");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(mul_soportada, |ui| {
+                                let t =
+                                    RichText::new("Multiplicación rápida  (+~9 % FPS)").strong();
+                                let t = if s.mul_rapida != s.mul_rapida_guardada {
+                                    t.color(ACCENT)
+                                } else {
+                                    t
+                                };
+                                ui.checkbox(&mut s.mul_rapida, t);
+                            });
+                            if s.mul_rapida {
+                                theme::chip(ui, "PUEDE DEJAR MANCHAS", WARN);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Los shaders de la consola usan mucho una multiplicación especial («legacy») en la que 0 por cualquier cosa da 0, incluso por infinito. \
+Tu gráfica no la tiene, así que el emulador la imita comprobando los ceros en cada multiplicación: eso cuesta. \
+Con esta opción se traduce como una multiplicación normal: un 16 % menos de instrucciones y, en tu PC, unos 22 FPS en vez de 20. \
+El riesgo: si el juego llega a multiplicar 0 por infinito, sale un píxel negro que puede extenderse (manchas en luces, agua o cielo). \
+En 38 minutos de prueba no apareció ninguna; si alguna vez lo ves, quita la casilla.",
+                            )
+                            .size(12.5)
+                            .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        let (texto, color) = if !mul_soportada {
+                            ("Tu build activa no tiene esta opción: hace falta mi-version 0c6ff14 o más nueva.".to_string(), WARN)
+                        } else {
+                            let lista = if s.mul_rapida {
+                                preparada_si
+                            } else {
+                                preparada_no
+                            };
+                            if lista {
+                                ("✔ Con tu build activa, este modo ya tiene los efectos preparados: cambiar es inmediato.".to_string(), GOOD)
+                            } else {
+                                ("⏳ Con tu build activa, este modo aún no está preparado: la próxima partida tendrá que preparar los efectos gráficos (la última vez, unos 55 minutos). Después queda guardado.".to_string(), WARN)
+                            }
+                        };
+                        ui.label(RichText::new(texto).size(12.5).color(color));
+                    });
+                    ui.add_space(10.0);
+                }
+
                 // El resto de opciones del menú F10, leídas del propio settings.ini.
                 if !s.extra.is_empty() {
                     let coincide = |o: &settings::Opcion| {
@@ -1341,7 +1427,7 @@ impl App {
                             None => grupos.push((g, sin_probar, vec![i])),
                         }
                     }
-                    if grupos.is_empty() && principales.is_empty() {
+                    if grupos.is_empty() && principales.is_empty() && !ve_mul {
                         ui.label(RichText::new("Ningún ajuste con ese nombre.").color(MUTED));
                         ui.add_space(10.0);
                     }
@@ -2069,6 +2155,14 @@ impl App {
         });
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
+            (
+                "v0.8.9",
+                &[
+                    "Nueva opción en Ajustes del juego → Rendimiento avanzado: «Multiplicación rápida» (+~9 % FPS en una RTX 5050), explicada, con su riesgo (manchas negras en casos raros).",
+                    "Dice si tu build activa la tiene (mi-version 0c6ff14 o más nueva) y si ese modo ya tiene los efectos preparados o tocará prepararlos en la próxima partida.",
+                    "Se guarda con el botón Guardar, en user.env, sin tocar el resto del archivo.",
+                ],
+            ),
             (
                 "v0.8.8",
                 &[

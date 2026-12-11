@@ -622,6 +622,73 @@ pub fn game_settings_path(root: &Path) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
+/// El interruptor de la multiplicación rápida en `user.env` (lo lee `bin\launch.ps1`).
+pub const MUL_RAPIDA: &str = "LARP_LEGACY_MUL_PLAIN";
+
+/// El valor de `nombre` en un `user.env` (la última línea activa `NOMBRE=valor`).
+pub fn env_valor(texto: &str, nombre: &str) -> Option<String> {
+    texto
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.starts_with(';'))
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim() == nombre)
+        .map(|(_, v)| v.trim().trim_matches('"').to_string())
+        .last()
+}
+
+/// `user.env` con `nombre` encendido (`=1`) o apagado (comentado), sin tocar las demás líneas.
+/// Una línea activa se cambia en su sitio; si no hay, se usa la comentada; si tampoco, va al final
+/// con una explicación.
+pub fn env_poner(texto: &str, nombre: &str, encendido: bool, explicacion: &str) -> String {
+    let activa = |l: &str| {
+        let t = l.trim();
+        !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == nombre)
+    };
+    let comentada = |l: &str| {
+        let t = l.trim().trim_start_matches(['#', ';']).trim();
+        l.trim().starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == nombre)
+    };
+    let linea = if encendido {
+        format!("{nombre}=1")
+    } else {
+        format!("# {nombre}=1")
+    };
+    let mut lineas: Vec<String> = texto.lines().map(String::from).collect();
+    let mut hecho = false;
+    for l in lineas.iter_mut() {
+        if activa(l) {
+            if hecho {
+                *l = format!("# {}", l.trim());
+            } else {
+                *l = linea.clone();
+                hecho = true;
+            }
+        }
+    }
+    if !hecho && let Some(i) = lineas.iter().position(|l| comentada(l)) {
+        lineas[i] = linea.clone();
+        hecho = true;
+    }
+    if !hecho {
+        if lineas.last().is_some_and(|l| !l.trim().is_empty()) {
+            lineas.push(String::new());
+        }
+        for e in explicacion.lines() {
+            lineas.push(format!("# {e}"));
+        }
+        lineas.push(linea);
+    }
+    let mut out = lineas.join("\r\n");
+    out.push_str("\r\n");
+    out
+}
+
+/// Si el `larp.exe` de `exe` conoce el interruptor (las builds mi-version desde 0c6ff14).
+pub fn exe_tiene(exe: &Path, nombre: &str) -> bool {
+    fs::read(exe).is_ok_and(|b| b.windows(nombre.len()).any(|w| w == nombre.as_bytes()))
+}
+
 /// Los dos archivos cargados, y los valores elegidos en pantalla (por clave).
 pub struct GameSettings {
     pub options: Ini,
@@ -630,6 +697,10 @@ pub struct GameSettings {
     /// Las demás opciones del menú F10 (las que no están en `CHOICES`), y su valor en pantalla.
     pub extra: Vec<Opcion>,
     pub extra_values: Vec<String>,
+    /// `user.env` y la multiplicación rápida: guardada y en pantalla.
+    pub user_env: PathBuf,
+    pub mul_rapida_guardada: bool,
+    pub mul_rapida: bool,
 }
 
 impl GameSettings {
@@ -643,12 +714,22 @@ impl GameSettings {
                 .collect(),
             None => Vec::new(),
         };
+        let user_env = root.join("user.env");
+        let mul = env_valor(
+            &fs::read_to_string(&user_env).unwrap_or_default(),
+            MUL_RAPIDA,
+        )
+        .as_deref()
+            == Some("1");
         let mut s = GameSettings {
             options,
             game,
             values: Vec::new(),
             extra,
             extra_values: Vec::new(),
+            user_env,
+            mul_rapida_guardada: mul,
+            mul_rapida: mul,
         };
         s.values = CHOICES
             .iter()
@@ -740,6 +821,7 @@ impl GameSettings {
                 .iter()
                 .zip(&self.extra_values)
                 .any(|(o, v)| &self.guardado(&o.key) != v)
+            || self.mul_rapida != self.mul_rapida_guardada
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -759,6 +841,18 @@ impl GameSettings {
         if let Some(g) = &self.game {
             g.save()?;
         }
+        if self.mul_rapida != self.mul_rapida_guardada {
+            let texto = fs::read_to_string(&self.user_env).unwrap_or_default();
+            let nuevo = env_poner(
+                &texto,
+                MUL_RAPIDA,
+                self.mul_rapida,
+                "Multiplicación rápida (opción de Ajustes del juego): la multiplicación legacy de la consola\ncomo una normal. ~9 % más FPS; en casos raros puede dejar manchas negras.",
+            );
+            fs::write(&self.user_env, nuevo)
+                .map_err(|e| format!("no pude guardar {}: {e}", self.user_env.display()))?;
+            self.mul_rapida_guardada = self.mul_rapida;
+        }
         Ok(())
     }
 }
@@ -766,6 +860,34 @@ impl GameSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fast_multiply_switch_edits_only_its_line() {
+        let env =
+            "# cabecera\r\n# LARP_CARD_TIMES=1\r\n\r\n# explicación\r\nLARP_LEGACY_MUL_PLAIN=1\r\n";
+        assert_eq!(env_valor(env, MUL_RAPIDA).as_deref(), Some("1"));
+        let off = env_poner(env, MUL_RAPIDA, false, "x");
+        assert_eq!(env_valor(&off, MUL_RAPIDA), None);
+        assert!(
+            off.contains("# LARP_LEGACY_MUL_PLAIN=1")
+                && off.contains("# LARP_CARD_TIMES=1")
+                && off.contains("# explicación")
+        );
+        assert_eq!(off.lines().count(), env.lines().count());
+        let on = env_poner(&off, MUL_RAPIDA, true, "x");
+        assert_eq!(env_valor(&on, MUL_RAPIDA).as_deref(), Some("1"));
+        assert_eq!(
+            on.lines().count(),
+            env.lines().count(),
+            "reusa la línea comentada"
+        );
+        let nuevo = env_poner("A=2", MUL_RAPIDA, true, "primera\nsegunda");
+        assert_eq!(
+            nuevo,
+            "A=2\r\n\r\n# primera\r\n# segunda\r\nLARP_LEGACY_MUL_PLAIN=1\r\n"
+        );
+        assert_eq!(env_valor(&nuevo, "A").as_deref(), Some("2"));
+    }
 
     #[test]
     fn set_keeps_comments_and_other_lines() {
