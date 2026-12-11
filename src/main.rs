@@ -6,6 +6,7 @@ mod app;
 mod autoupdate;
 mod build;
 mod diag;
+mod externas;
 mod oficial;
 mod pc;
 mod play;

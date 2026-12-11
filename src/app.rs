@@ -22,6 +22,8 @@ use crate::settings::{self, GameSettings};
 use crate::theme::{self, ACCENT, BAD, GOOD, LINE, MUTED, WARN};
 use crate::versions::{self, Version};
 
+mod ext_ui;
+
 /// Lo que el launcher recuerda entre usos: `launcher.json` en la raíz.
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -40,6 +42,9 @@ struct Config {
     carpeta_versiones: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carpeta_cache: Option<String>,
+    /// Fuentes de otros autores que el usuario añadió con un enlace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    externas_propias: Vec<crate::externas::Fuente>,
 }
 
 /// Una fuente de versiones en GitHub y lo que se sabe de ella.
@@ -83,6 +88,7 @@ impl Default for Config {
             auto_launcher: true,
             carpeta_versiones: None,
             carpeta_cache: None,
+            externas_propias: Vec::new(),
         }
     }
 }
@@ -97,6 +103,8 @@ enum Page {
     Lanzar(usize),
     Anadir,
     Versiones,
+    /// Una fuente de otros autores, por su lugar en `App::ext`.
+    Externa(usize),
     Partidas,
     Mods,
     Carpetas,
@@ -107,7 +115,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.9";
+pub const LAUNCHER_VERSION: &str = "v0.9.0";
 
 pub struct App {
     root: PathBuf,
@@ -149,6 +157,11 @@ pub struct App {
     edit_name: String,
     edit_desc: String,
     canales: [Canal; 2],
+    /// Fuentes de otros autores (Darner, VODKA…) y las que añadió el usuario.
+    ext: Vec<ext_ui::Ext>,
+    ext_form: bool,
+    ext_enlace: String,
+    ext_exe_suelto: bool,
     alm_caches: Vec<almacen::Cache>,
     alm_tamanos: HashMap<PathBuf, u64>,
     alm_rx: Option<mpsc::Receiver<almacen::Msg>>,
@@ -229,6 +242,10 @@ impl App {
             edit_name: String::new(),
             edit_desc: String::new(),
             canales: [Canal::new(Fuente::Oficial), Canal::new(Fuente::Mia)],
+            ext: Vec::new(),
+            ext_form: false,
+            ext_enlace: String::new(),
+            ext_exe_suelto: false,
             alm_caches: Vec::new(),
             alm_tamanos: HashMap::new(),
             alm_rx: None,
@@ -263,6 +280,7 @@ impl App {
                 app.say(true, format!("Versiones: {done}"));
             }
         }
+        app.ext = App::ext_nuevas(&app.config.externas_propias);
         app.refresh();
         app.check_canal(0, app.config.auto_oficial);
         app.check_canal(1, app.config.auto_mia);
@@ -276,6 +294,7 @@ impl App {
             Some("anadir") => Page::Anadir,
             Some("oficial") => Page::Canal(0),
             Some("mia") => Page::Canal(1),
+            Some("externa") => Page::Externa(0),
             Some("partidas") => Page::Partidas,
             Some("mods") => Page::Mods,
             Some("carpetas") => Page::Carpetas,
@@ -341,6 +360,7 @@ impl App {
             self.pc_rx = None;
         }
         self.poll_general();
+        self.poll_externas();
         if let Some(rx) = &self.build_rx {
             if let Ok(info) = rx.try_recv() {
                 if let Some(e) = &info.error {
@@ -435,6 +455,7 @@ impl App {
                 self.build_rx = Some(build::read_async(false))
             }
             Page::Versiones | Page::Lanzar(_) => self.refresh(),
+            Page::Externa(_) => self.ext_consultar_faltan(),
             Page::Partidas => self.backups = None,
             Page::General => {
                 self.alm_confirm = None;
@@ -577,14 +598,16 @@ impl App {
         // Un solo botón: la lista de builds, las fuentes y cada build están dentro.
         let badge = if self.canales.iter().any(|c| c.progress.is_some()) {
             Some(("⏳", WARN))
-        } else if (0..self.canales.len()).any(|i| self.canal_nueva(i)) {
+        } else if (0..self.canales.len()).any(|i| self.canal_nueva(i))
+            || self.ext_nuevas_cuenta() > 0
+        {
             Some(("NUEVA", GOOD))
         } else {
             None
         };
         let dentro = matches!(
             self.page,
-            Page::Versiones | Page::Canal(_) | Page::Lanzar(_) | Page::Anadir
+            Page::Versiones | Page::Canal(_) | Page::Lanzar(_) | Page::Anadir | Page::Externa(_)
         );
         let texto = format!("Builds ({})", self.versions.len());
         if Self::nav_row(ui, dentro, "🚀", &texto, badge, 32.0).clicked() {
@@ -920,6 +943,7 @@ impl App {
             versions::Tipo::Nuestra => ACCENT,
             versions::Tipo::Prueba => WARN,
             versions::Tipo::Propia => MUTED,
+            versions::Tipo::Externa => WARN,
         };
         let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 118.0), egui::Sense::click());
         let r = r
@@ -1062,6 +1086,9 @@ impl App {
             }
         });
         ui.add_space(14.0);
+
+        self.ext_tarjetas(ui);
+        ui.add_space(8.0);
 
         // Buscador y añadir.
         ui.horizontal(|ui| {
@@ -2200,6 +2227,16 @@ No cambia los efectos preparados: activarla o quitarla es inmediato.",
         });
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
+            (
+                "v0.9.0",
+                &[
+                    "Builds → «Otras fuentes»: proyectos de otros autores (Darner, VODKA, VIctory Bogdy, Foxhound, larp-amd, el servidor de LarpCity y CNF-Larp). Cada uno con su botón de GitHub, su última versión y un botón para instalar o actualizar desde la app.",
+                    "Darner (publica un darner.exe suelto) se guarda en Builds con la etiqueta «OTRO AUTOR» y se activa como cualquier build. Los demás son programas completos: se instalan aparte, en paquetes\\<fuente>\\<versión>, sin tocar tu larp.exe, tus partidas ni tu caché.",
+                    "Nada se descarga solo: cada instalación la pides tú con un clic. Si el autor publica huellas SHA-256 se comprueban; si no, se avisa de que no se pudo verificar. Solo se descargan archivos del propio servidor de la fuente.",
+                    "«Añadir enlace»: pega la dirección de otro proyecto (GitHub o Gitea) y aparece en la lista; se puede quitar.",
+                    "El menú Builds muestra «NUEVA» también cuando una fuente que ya instalaste publica una versión nueva.",
+                ],
+            ),
             (
                 "v0.8.9",
                 &[
@@ -4506,6 +4543,7 @@ impl eframe::App for App {
                     Page::Notas => self.page_notas(ui),
                     Page::Anadir => self.page_anadir(ui),
                     Page::Canal(i) => self.page_canal(ui, i),
+                    Page::Externa(i) => self.page_externa(ui, i),
                     Page::Lanzar(i) => self.page_lanzar(ui, i),
                     Page::Partidas => self.page_partidas(ui),
                     Page::Mods => self.page_mods(ui),

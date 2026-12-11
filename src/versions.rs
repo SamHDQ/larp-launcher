@@ -19,6 +19,9 @@ pub struct Info {
     /// La etiqueta de GitHub (v1.3.1-rc.3) si es una versión oficial descargada por el launcher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oficial: Option<String>,
+    /// `fuente|etiqueta` si es una build de otro autor descargada por el launcher (Darner…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub externa: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +139,7 @@ pub fn save(
         fecha: fecha.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
         sha256: hash,
         oficial: None,
+        externa: None,
     };
     let json = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
     fs::write(dir.join("info.json"), json)
@@ -285,12 +289,16 @@ pub enum Tipo {
     Prueba,
     /// Cualquier otra: añadida a mano, guardada al cambiar…
     Propia,
+    /// De otro autor, descargada por el launcher (`externa` = fuente|etiqueta).
+    Externa,
 }
 
 impl Tipo {
     pub fn de(info: &Info) -> Tipo {
         if info.nombre.to_uppercase().starts_with("PRUEBA") {
             Tipo::Prueba
+        } else if info.externa.is_some() {
+            Tipo::Externa
         } else {
             match info.oficial.as_deref() {
                 Some(t) if t.starts_with("mi-") => Tipo::Nuestra,
@@ -305,6 +313,7 @@ impl Tipo {
             Tipo::Nuestra => "NUESTRA",
             Tipo::Prueba => "PRUEBA",
             Tipo::Propia => "PROPIA",
+            Tipo::Externa => "OTRO AUTOR",
         }
     }
 }
@@ -385,6 +394,7 @@ mod tests {
                 fecha: fecha.into(),
                 sha256: sha.into(),
                 oficial: oficial.map(Into::into),
+                externa: None,
             },
         }
     }
