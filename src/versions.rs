@@ -68,11 +68,17 @@ pub fn sha256(path: &Path) -> std::io::Result<String> {
 /// Las versiones guardadas, las más nuevas primero.
 pub fn list(root: &Path) -> Vec<Version> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(versions_dir(root)) else { return out };
+    let Ok(entries) = fs::read_dir(versions_dir(root)) else {
+        return out;
+    };
     for entry in entries.flatten() {
         let dir = entry.path();
-        let Ok(text) = fs::read_to_string(dir.join("info.json")) else { continue };
-        let Ok(info) = serde_json::from_str::<Info>(&text) else { continue };
+        let Ok(text) = fs::read_to_string(dir.join("info.json")) else {
+            continue;
+        };
+        let Ok(info) = serde_json::from_str::<Info>(&text) else {
+            continue;
+        };
         if dir.join("larp.exe").is_file() {
             out.push(Version { dir, info });
         }
@@ -85,18 +91,34 @@ pub fn list(root: &Path) -> Vec<Version> {
 fn folder_name(nombre: &str) -> String {
     let mut slug: String = nombre
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     while slug.contains("--") {
         slug = slug.replace("--", "-");
     }
     let slug = slug.trim_matches('-');
     let slug = if slug.is_empty() { "version" } else { slug };
-    format!("{}_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"), &slug[..slug.len().min(40)])
+    format!(
+        "{}_{}",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"),
+        &slug[..slug.len().min(40)]
+    )
 }
 
 /// Guarda `exe` como versión nueva; si ya hay una con la misma huella, devuelve esa.
-pub fn save(root: &Path, exe: &Path, nombre: &str, descripcion: &str, fecha: Option<String>) -> Result<Version, String> {
+pub fn save(
+    root: &Path,
+    exe: &Path,
+    nombre: &str,
+    descripcion: &str,
+    fecha: Option<String>,
+) -> Result<Version, String> {
     let hash = sha256(exe).map_err(|e| format!("no pude leer {}: {e}", exe.display()))?;
     if let Some(v) = list(root).into_iter().find(|v| v.info.sha256 == hash) {
         return Ok(v);
@@ -105,14 +127,19 @@ pub fn save(root: &Path, exe: &Path, nombre: &str, descripcion: &str, fecha: Opt
     fs::create_dir_all(&dir).map_err(|e| format!("no pude crear {}: {e}", dir.display()))?;
     fs::copy(exe, dir.join("larp.exe")).map_err(|e| format!("no pude copiar el exe: {e}"))?;
     let info = Info {
-        nombre: if nombre.trim().is_empty() { "Sin nombre".into() } else { nombre.trim().into() },
+        nombre: if nombre.trim().is_empty() {
+            "Sin nombre".into()
+        } else {
+            nombre.trim().into()
+        },
         descripcion: descripcion.trim().into(),
         fecha: fecha.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
         sha256: hash,
         oficial: None,
     };
     let json = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
-    fs::write(dir.join("info.json"), json).map_err(|e| format!("no pude escribir info.json: {e}"))?;
+    fs::write(dir.join("info.json"), json)
+        .map_err(|e| format!("no pude escribir info.json: {e}"))?;
     Ok(Version { dir, info })
 }
 
@@ -128,8 +155,12 @@ pub fn rename(version: &Version, nombre: &str, descripcion: &str) -> Result<Vers
     info.nombre = nombre.into();
     info.descripcion = descripcion.trim().into();
     let json = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
-    fs::write(version.dir.join("info.json"), json).map_err(|e| format!("no pude escribir info.json: {e}"))?;
-    Ok(Version { dir: version.dir.clone(), info })
+    fs::write(version.dir.join("info.json"), json)
+        .map_err(|e| format!("no pude escribir info.json: {e}"))?;
+    Ok(Version {
+        dir: version.dir.clone(),
+        info,
+    })
 }
 
 /// Añade un exe elegido a mano. Si ya hay una versión con ese mismo exe, lo dice en vez de duplicarlo.
@@ -161,10 +192,17 @@ pub fn activate(root: &Path, version: &Version) -> Result<(), String> {
             return Ok(());
         }
         if !list(root).iter().any(|v| v.info.sha256 == hash) {
-            save(root, &active, "Guardada al cambiar de versión", "La que estaba activa antes de un cambio.", None)?;
+            save(
+                root,
+                &active,
+                "Guardada al cambiar de versión",
+                "La que estaba activa antes de un cambio.",
+                None,
+            )?;
         }
     }
-    fs::copy(version.dir.join("larp.exe"), &active).map_err(|e| format!("no pude copiar el exe a bin: {e}"))?;
+    fs::copy(version.dir.join("larp.exe"), &active)
+        .map_err(|e| format!("no pude copiar el exe a bin: {e}"))?;
     Ok(())
 }
 
@@ -173,7 +211,8 @@ pub fn delete(root: &Path, version: &Version) -> Result<(), String> {
     if active_hash(root).as_deref() == Some(version.info.sha256.as_str()) {
         return Err("no se puede borrar la versión activa".into());
     }
-    fs::remove_dir_all(&version.dir).map_err(|e| format!("no pude borrar {}: {e}", version.dir.display()))
+    fs::remove_dir_all(&version.dir)
+        .map_err(|e| format!("no pude borrar {}: {e}", version.dir.display()))
 }
 
 pub fn active_hash(root: &Path) -> Option<String> {
@@ -187,11 +226,19 @@ pub fn import_loose(root: &Path) -> Vec<String> {
     let bin = root.join("bin");
     let active = active_exe(root);
     if active.is_file() && list(root).is_empty() {
-        if let Ok(v) = save(root, &active, "Activa al instalar el launcher", "La versión que estaba en bin\\larp.exe.", None) {
+        if let Ok(v) = save(
+            root,
+            &active,
+            "Activa al instalar el launcher",
+            "La versión que estaba en bin\\larp.exe.",
+            None,
+        ) {
             done.push(format!("guardada «{}»", v.info.nombre));
         }
     }
-    let Ok(entries) = fs::read_dir(&bin) else { return done };
+    let Ok(entries) = fs::read_dir(&bin) else {
+        return done;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
@@ -204,12 +251,18 @@ pub fn import_loose(root: &Path) -> Vec<String> {
             "larp-antes-32mb.exe" => "main sin cambios".to_string(),
             other => other.trim_end_matches(".exe").to_string(),
         };
-        let fecha = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string());
-        match save(root, &path, &nombre, &format!("Importada de bin\\{name}."), fecha) {
+        let fecha = entry.metadata().and_then(|m| m.modified()).ok().map(|t| {
+            chrono::DateTime::<chrono::Local>::from(t)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        });
+        match save(
+            root,
+            &path,
+            &nombre,
+            &format!("Importada de bin\\{name}."),
+            fecha,
+        ) {
             Ok(v) => {
                 if fs::remove_file(&path).is_ok() {
                     done.push(format!("{name} → «{}»", v.info.nombre));
@@ -261,7 +314,10 @@ pub fn orden(versions: &[Version], activa: Option<&str>) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..versions.len()).collect();
     idx.sort_by(|&a, &b| {
         let (va, vb) = (&versions[a].info, &versions[b].info);
-        let (aa, ab) = (Some(va.sha256.as_str()) == activa, Some(vb.sha256.as_str()) == activa);
+        let (aa, ab) = (
+            Some(va.sha256.as_str()) == activa,
+            Some(vb.sha256.as_str()) == activa,
+        );
         ab.cmp(&aa).then_with(|| vb.fecha.cmp(&va.fecha))
     });
     idx
@@ -282,7 +338,11 @@ pub fn clave_preparada(sha: &str, user_env: &str) -> String {
         }
     }
     let mut key = sha.to_uppercase();
-    for name in ["LARP_HOST_FLOAT", "LARP_SHADER_OPT", "LARP_LEGACY_MUL_PLAIN"] {
+    for name in [
+        "LARP_HOST_FLOAT",
+        "LARP_SHADER_OPT",
+        "LARP_LEGACY_MUL_PLAIN",
+    ] {
         if let Some(v) = vars.get(name).filter(|v| !v.is_empty()) {
             key.push_str(&format!("+{name}={v}"));
         }
@@ -297,7 +357,11 @@ pub fn preparada(root: &Path, sha: &str) -> bool {
     fs::read_to_string(root.join("bin").join("preparado.txt"))
         .unwrap_or_default()
         .lines()
-        .any(|l| l.split_whitespace().next().is_some_and(|h| h.eq_ignore_ascii_case(&key)))
+        .any(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&key))
+        })
 }
 
 #[cfg(test)]
@@ -307,23 +371,45 @@ mod tests {
     fn v(nombre: &str, fecha: &str, sha: &str, oficial: Option<&str>) -> Version {
         Version {
             dir: PathBuf::from(nombre),
-            info: Info { nombre: nombre.into(), descripcion: String::new(), fecha: fecha.into(), sha256: sha.into(), oficial: oficial.map(Into::into) },
+            info: Info {
+                nombre: nombre.into(),
+                descripcion: String::new(),
+                fecha: fecha.into(),
+                sha256: sha.into(),
+                oficial: oficial.map(Into::into),
+            },
         }
     }
 
     #[test]
     fn builds_list_the_active_one_first_then_newest() {
-        let list = [v("a", "2026-12-01 10:00", "A", None), v("b", "2026-12-10 10:00", "B", None), v("c", "2026-12-05 10:00", "C", None)];
+        let list = [
+            v("a", "2026-12-01 10:00", "A", None),
+            v("b", "2026-12-10 10:00", "B", None),
+            v("c", "2026-12-05 10:00", "C", None),
+        ];
         assert_eq!(orden(&list, Some("C")), [2, 1, 0]);
         assert_eq!(orden(&list, None), [1, 2, 0]);
     }
 
     #[test]
     fn each_build_gets_its_kind() {
-        assert_eq!(Tipo::de(&v("Oficial v1.3.1-rc.4", "", "", Some("v1.3.1-rc.4")).info), Tipo::Oficial);
-        assert_eq!(Tipo::de(&v("mi-version c87b29e", "", "", Some("mi-2026.12.10-c87b29e")).info), Tipo::Nuestra);
-        assert_eq!(Tipo::de(&v("PRUEBA mul simple", "", "", None).info), Tipo::Prueba);
-        assert_eq!(Tipo::de(&v("main + heaps", "", "", None).info), Tipo::Propia);
+        assert_eq!(
+            Tipo::de(&v("Oficial v1.3.1-rc.4", "", "", Some("v1.3.1-rc.4")).info),
+            Tipo::Oficial
+        );
+        assert_eq!(
+            Tipo::de(&v("mi-version c87b29e", "", "", Some("mi-2026.12.10-c87b29e")).info),
+            Tipo::Nuestra
+        );
+        assert_eq!(
+            Tipo::de(&v("PRUEBA mul simple", "", "", None).info),
+            Tipo::Prueba
+        );
+        assert_eq!(
+            Tipo::de(&v("main + heaps", "", "", None).info),
+            Tipo::Propia
+        );
     }
 
     #[test]
@@ -333,7 +419,11 @@ mod tests {
         assert_eq!(clave_preparada("abc", ""), "ABC");
         let root = temp_root("preparada");
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::write(root.join("bin").join("preparado.txt"), "ABC porbuild\nDEF+LARP_LEGACY_MUL_PLAIN=1 porbuild\n").unwrap();
+        fs::write(
+            root.join("bin").join("preparado.txt"),
+            "ABC porbuild\nDEF+LARP_LEGACY_MUL_PLAIN=1 porbuild\n",
+        )
+        .unwrap();
         assert!(preparada(&root, "abc"));
         fs::write(root.join("user.env"), env).unwrap();
         assert!(!preparada(&root, "abc"));
@@ -342,7 +432,8 @@ mod tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("larp-launcher-test-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("larp-launcher-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
         root
@@ -376,7 +467,11 @@ mod tests {
     #[test]
     fn folder_names_are_safe() {
         let f = folder_name("Mi versión: agua + 32 MB!");
-        assert!(f.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{f}");
+        assert!(
+            f.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "{f}"
+        );
     }
 
     #[test]
@@ -387,7 +482,11 @@ mod tests {
         let exe = root.join("mio.exe");
         fs::write(&exe, b"build a mano").unwrap();
         let v = add(&root, &exe, "Mi build", "prueba").unwrap();
-        assert!(add(&root, &exe, "Otra", "").unwrap_err().contains("Mi build"));
+        assert!(
+            add(&root, &exe, "Otra", "")
+                .unwrap_err()
+                .contains("Mi build")
+        );
         assert!(add(&root, &root.join("nada.exe"), "x", "").is_err());
         let r = rename(&v, "  Nuevo nombre ", "otra cosa").unwrap();
         let listed = list(&root);

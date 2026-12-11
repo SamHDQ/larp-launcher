@@ -50,9 +50,23 @@ pub fn read(fetch: bool) -> Info {
         }
     }
     let log = git(&["log", "--format=%h%x09%s", "origin/main..mi-version"]).unwrap_or_default();
-    info.ours = log.lines().filter_map(|l| l.split_once('\t')).map(|(h, s)| (h.into(), s.into())).collect();
-    info.behind = git(&["rev-list", "--count", "mi-version..origin/main"]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    info.main = git(&["log", "-1", "--format=%h %cd", "--date=format:%d/%m %H:%M", "origin/main"]).unwrap_or_default();
+    info.ours = log
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(h, s)| (h.into(), s.into()))
+        .collect();
+    info.behind = git(&["rev-list", "--count", "mi-version..origin/main"])
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    info.main = git(&[
+        "log",
+        "-1",
+        "--format=%h %cd",
+        "--date=format:%d/%m %H:%M",
+        "origin/main",
+    ])
+    .unwrap_or_default();
     info.head = git(&["rev-parse", "--short", "mi-version"]).unwrap_or_default();
     info
 }

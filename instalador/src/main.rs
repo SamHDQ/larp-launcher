@@ -41,16 +41,29 @@ fn auto() -> i32 {
     if let Some(d) = arg("desinstalar") {
         let r = instalar::desinstalar(std::path::Path::new(&d), flag("todo"));
         if let Some(l) = arg("log") {
-            let _ = std::fs::write(l, match &r { Ok(()) => "OK    desinstalado\n".to_string(), Err(e) => format!("ERROR {e}\n") });
+            let _ = std::fs::write(
+                l,
+                match &r {
+                    Ok(()) => "OK    desinstalado\n".to_string(),
+                    Err(e) => format!("ERROR {e}\n"),
+                },
+            );
         }
         return if r.is_ok() { 0 } else { 1 };
     }
     let modo = match (arg("existente"), arg("destino"), arg("juego")) {
         (Some(e), _, _) => Modo::Existente { destino: e.into() },
-        (None, Some(d), Some(j)) => Modo::Nueva { destino: d.into(), juego: j.into() },
+        (None, Some(d), Some(j)) => Modo::Nueva {
+            destino: d.into(),
+            juego: j.into(),
+        },
         _ => return 2,
     };
-    let plan = Plan { modo, escritorio: !flag("sin-escritorio"), registrar: !flag("sin-registrar") };
+    let plan = Plan {
+        modo,
+        escritorio: !flag("sin-escritorio"),
+        registrar: !flag("sin-registrar"),
+    };
     let log = arg("log").map(PathBuf::from);
     let (tx, rx) = mpsc::channel();
     let h = std::thread::spawn(move || {
@@ -84,8 +97,15 @@ fn main() -> eframe::Result {
     let desinstalar = flag("desinstalar");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(if desinstalar { "Desinstalar Larp Launcher" } else { "Instalar Larp Launcher" })
-            .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icono-256.png")).unwrap_or_default()))
+            .with_title(if desinstalar {
+                "Desinstalar Larp Launcher"
+            } else {
+                "Instalar Larp Launcher"
+            })
+            .with_icon(std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icono-256.png"))
+                    .unwrap_or_default(),
+            ))
             .with_inner_size([780.0, 600.0])
             .with_resizable(false),
         ..Default::default()
@@ -134,9 +154,16 @@ impl Setup {
             .unwrap_or_default();
         let instalado = instalar::instalado_en();
         Setup {
-            pantalla: if desinstalar { Pantalla::Desinstalar } else { Pantalla::Config },
+            pantalla: if desinstalar {
+                Pantalla::Desinstalar
+            } else {
+                Pantalla::Config
+            },
             usar_existente: !detectadas.is_empty(),
-            existente: detectadas.first().map(|p| p.display().to_string()).unwrap_or_default(),
+            existente: detectadas
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             destino: instalar::destino_por_defecto().display().to_string(),
             juego,
             escritorio: true,
@@ -144,7 +171,11 @@ impl Setup {
             pasos: Vec::new(),
             borrar_todo: false,
             error: None,
-            detectadas: if desinstalar { instalado.into_iter().collect() } else { detectadas },
+            detectadas: if desinstalar {
+                instalado.into_iter().collect()
+            } else {
+                detectadas
+            },
         }
     }
 
@@ -152,7 +183,9 @@ impl Setup {
         let modo = if self.usar_existente {
             let d = PathBuf::from(self.existente.trim());
             if !instalar::es_larp(&d) {
-                return Err("Esa carpeta no es una carpeta Larp (le falta bin\\launch.ps1).".into());
+                return Err(
+                    "Esa carpeta no es una carpeta Larp (le falta bin\\launch.ps1).".into(),
+                );
             }
             Modo::Existente { destino: d }
         } else {
@@ -162,14 +195,25 @@ impl Setup {
                 return Err("Elige dónde instalar.".into());
             }
             if instalar::es_larp(&d) {
-                return Err("Ahí ya hay una carpeta Larp: usa «Usar una carpeta Larp que ya tengo».".into());
+                return Err(
+                    "Ahí ya hay una carpeta Larp: usa «Usar una carpeta Larp que ya tengo».".into(),
+                );
             }
             if !instalar::es_juego(&j) {
-                return Err("En la carpeta del juego tiene que estar game_scarlett_master.exe.".into());
+                return Err(
+                    "En la carpeta del juego tiene que estar game_scarlett_master.exe.".into(),
+                );
             }
-            Modo::Nueva { destino: d, juego: j }
+            Modo::Nueva {
+                destino: d,
+                juego: j,
+            }
         };
-        Ok(Plan { modo, escritorio: self.escritorio, registrar: true })
+        Ok(Plan {
+            modo,
+            escritorio: self.escritorio,
+            registrar: true,
+        })
     }
 
     fn empezar(&mut self, plan: Plan) {
@@ -214,9 +258,20 @@ impl Setup {
     }
 
     fn config(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Instalar Larp Launcher", &format!("Versión {} · el launcher, tus builds y todo lo necesario para jugar.", instalar::VERSION));
+        theme::title(
+            ui,
+            "Instalar Larp Launcher",
+            &format!(
+                "Versión {} · el launcher, tus builds y todo lo necesario para jugar.",
+                instalar::VERSION
+            ),
+        );
         theme::card(ui, |ui| {
-            ui.radio_value(&mut self.usar_existente, false, RichText::new("Instalación nueva").strong());
+            ui.radio_value(
+                &mut self.usar_existente,
+                false,
+                RichText::new("Instalación nueva").strong(),
+            );
             ui.label(
                 RichText::new("Descarga lo último oficial completo y nuestra build, comprueba sus huellas y deja todo listo. Unos 150 MB de descarga.")
                     .size(12.5)
@@ -224,17 +279,39 @@ impl Setup {
             );
             if !self.usar_existente {
                 ui.add_space(6.0);
-                ui.label(RichText::new("CARPETA DONDE INSTALAR").size(12.0).color(MUTED).strong());
+                ui.label(
+                    RichText::new("CARPETA DONDE INSTALAR")
+                        .size(12.0)
+                        .color(MUTED)
+                        .strong(),
+                );
                 Self::campo(ui, &mut self.destino, true, "Dónde instalar Larp");
-                ui.label(RichText::new("CARPETA DEL JUEGO (la que tiene game_scarlett_master.exe)").size(12.0).color(MUTED).strong());
+                ui.label(
+                    RichText::new("CARPETA DEL JUEGO (la que tiene game_scarlett_master.exe)")
+                        .size(12.0)
+                        .color(MUTED)
+                        .strong(),
+                );
                 Self::campo(ui, &mut self.juego, true, "La carpeta del juego");
                 let ok = instalar::es_juego(std::path::Path::new(self.juego.trim()));
                 if !self.juego.trim().is_empty() {
-                    ui.label(RichText::new(if ok { "✔ Juego encontrado" } else { "✖ Ahí no está game_scarlett_master.exe" }).size(12.5).color(if ok { GOOD } else { BAD }));
+                    ui.label(
+                        RichText::new(if ok {
+                            "✔ Juego encontrado"
+                        } else {
+                            "✖ Ahí no está game_scarlett_master.exe"
+                        })
+                        .size(12.5)
+                        .color(if ok { GOOD } else { BAD }),
+                    );
                 }
             }
             ui.add_space(10.0);
-            ui.radio_value(&mut self.usar_existente, true, RichText::new("Usar una carpeta Larp que ya tengo").strong());
+            ui.radio_value(
+                &mut self.usar_existente,
+                true,
+                RichText::new("Usar una carpeta Larp que ya tengo").strong(),
+            );
             ui.label(RichText::new("Solo pone el launcher en ella: tus builds, partidas, ajustes y caché siguen igual.").size(12.5).color(MUTED));
             if self.usar_existente {
                 ui.add_space(6.0);
@@ -246,10 +323,16 @@ impl Setup {
             }
         });
         ui.add_space(10.0);
-        ui.checkbox(&mut self.escritorio, "Crear un acceso directo en el escritorio (siempre se crea en el menú Inicio)");
+        ui.checkbox(
+            &mut self.escritorio,
+            "Crear un acceso directo en el escritorio (siempre se crea en el menú Inicio)",
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add(theme::primary("Instalar", 18.0).min_size(egui::vec2(180.0, 44.0))).clicked() {
+            if ui
+                .add(theme::primary("Instalar", 18.0).min_size(egui::vec2(180.0, 44.0)))
+                .clicked()
+            {
                 match self.plan() {
                     Ok(p) => {
                         self.error = None;
@@ -263,13 +346,23 @@ impl Setup {
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("Se instala solo para tu usuario: no pide permisos de administrador.").size(12.0).color(MUTED));
+        ui.label(
+            RichText::new("Se instala solo para tu usuario: no pide permisos de administrador.")
+                .size(12.0)
+                .color(MUTED),
+        );
     }
 
     fn pasos(&self, ui: &mut egui::Ui) {
         theme::card(ui, |ui| {
             for (ok, t) in &self.pasos {
-                ui.label(RichText::new(format!("{} {t}", if *ok { "•" } else { "⚠" })).color(if *ok { egui::Color32::WHITE } else { WARN }));
+                ui.label(
+                    RichText::new(format!("{} {t}", if *ok { "•" } else { "⚠" })).color(if *ok {
+                        egui::Color32::WHITE
+                    } else {
+                        WARN
+                    }),
+                );
             }
         });
     }
@@ -279,7 +372,8 @@ impl eframe::App for Setup {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
         if self.rx.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(28, 20)))

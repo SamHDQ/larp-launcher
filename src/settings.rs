@@ -13,14 +13,20 @@ pub struct Ini {
 
 impl Ini {
     pub fn load(path: PathBuf) -> Result<Ini, String> {
-        let text = fs::read_to_string(&path).map_err(|e| format!("no pude leer {}: {e}", path.display()))?;
-        Ok(Ini { path, lines: text.lines().map(String::from).collect() })
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("no pude leer {}: {e}", path.display()))?;
+        Ok(Ini {
+            path,
+            lines: text.lines().map(String::from).collect(),
+        })
     }
 
     fn find(&self, key: &str) -> Option<usize> {
         self.lines.iter().position(|l| {
             let t = l.trim_start();
-            !t.starts_with(';') && !t.starts_with('#') && t.split('=').next().map(str::trim) == Some(key)
+            !t.starts_with(';')
+                && !t.starts_with('#')
+                && t.split('=').next().map(str::trim) == Some(key)
         })
     }
 
@@ -42,7 +48,8 @@ impl Ini {
     pub fn save(&self) -> Result<(), String> {
         let mut text = self.lines.join("\r\n");
         text.push_str("\r\n");
-        fs::write(&self.path, text).map_err(|e| format!("no pude guardar {}: {e}", self.path.display()))
+        fs::write(&self.path, text)
+            .map_err(|e| format!("no pude guardar {}: {e}", self.path.display()))
     }
 }
 
@@ -68,7 +75,12 @@ pub const CHOICES: &[Choice] = &[
         key: "upscaler",
         label: "Escalado",
         help: "Dibuja el juego a menos resolución y lo agranda. DLSS es lo mejor en NVIDIA.",
-        options: &[("default", "Por defecto"), ("off", "Ninguno"), ("dlss", "NVIDIA DLSS"), ("fsr", "AMD FSR")],
+        options: &[
+            ("default", "Por defecto"),
+            ("off", "Ninguno"),
+            ("dlss", "NVIDIA DLSS"),
+            ("fsr", "AMD FSR"),
+        ],
         in_options: false,
     },
     Choice {
@@ -90,28 +102,49 @@ pub const CHOICES: &[Choice] = &[
         key: "frame_generation",
         label: "Generación de fotogramas",
         help: "Inventa fotogramas entre los reales: más FPS en pantalla, pero algo de estela y retraso.",
-        options: &[("default", "Por defecto"), ("off", "Apagada"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")],
+        options: &[
+            ("default", "Por defecto"),
+            ("off", "Apagada"),
+            ("2x", "2x"),
+            ("3x", "3x"),
+            ("4x", "4x"),
+        ],
         in_options: false,
     },
     Choice {
         key: "frame_generator",
         label: "Generador de fotogramas",
         help: "Quién inventa esos fotogramas, si la generación está activa.",
-        options: &[("default", "Por defecto"), ("dlss", "NVIDIA DLSS"), ("fsr", "AMD FSR"), ("mvfg", "MVFG")],
+        options: &[
+            ("default", "Por defecto"),
+            ("dlss", "NVIDIA DLSS"),
+            ("fsr", "AMD FSR"),
+            ("mvfg", "MVFG"),
+        ],
         in_options: false,
     },
     Choice {
         key: "texture_detail",
         label: "Detalle de texturas",
         help: "Con 8 GB de VRAM, «1 nivel menos» evita tirones y texturas que aparecen tarde.",
-        options: &[("default", "Por defecto"), ("full", "Completo"), ("1 level down", "1 nivel menos"), ("2 levels down", "2 niveles menos")],
+        options: &[
+            ("default", "Por defecto"),
+            ("full", "Completo"),
+            ("1 level down", "1 nivel menos"),
+            ("2 levels down", "2 niveles menos"),
+        ],
         in_options: false,
     },
     Choice {
         key: "reflex",
         label: "NVIDIA Reflex",
         help: "Menos retraso entre el mando y la pantalla. «Boost» mantiene la tarjeta a tope.",
-        options: &[("default", "Por defecto"), ("off", "Apagado"), ("on", "Encendido"), ("boost", "Boost")],
+        options: &[
+            ("default", "Por defecto"),
+            ("off", "Apagado"),
+            ("on", "Encendido"),
+            ("boost", "Boost"),
+        ],
         in_options: false,
     },
 ];
@@ -169,6 +202,414 @@ pub const PRESETS: &[(&str, &str, &[(&str, &str)])] = &[
     ),
 ];
 
+/// Una opción del menú F10 tal como la describe el propio `settings.ini`: el bloque de comentarios
+/// encima de cada `clave = valor` trae su nombre, qué hace, sus valores y cuándo se aplica.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opcion {
+    /// `picture` (comprobadas) o `untested` (del juego, sin comprobar).
+    pub seccion: String,
+    pub key: String,
+    /// Nombre y descripción en inglés, como en el archivo.
+    pub nombre_en: String,
+    pub desc_en: String,
+    pub valores: Vec<String>,
+    /// Se aplica al reiniciar el juego, no al momento.
+    pub al_reiniciar: bool,
+}
+
+/// Las opciones de un `settings.ini`, en su orden.
+pub fn opciones(texto: &str) -> Vec<Opcion> {
+    let mut out = Vec::new();
+    let mut seccion = String::new();
+    let mut bloque: Vec<String> = Vec::new();
+    for line in texto.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            bloque.clear();
+        } else if let Some(c) = t.strip_prefix(';') {
+            bloque.push(c.trim().to_string());
+        } else if t.starts_with('[') && t.ends_with(']') {
+            seccion = t[1..t.len() - 1].trim().to_string();
+            bloque.clear();
+        } else if let Some((k, _)) = t.split_once('=') {
+            let key = k.trim().to_string();
+            let Some(vi) = bloque.iter().position(|l| l.starts_with("Values:")) else {
+                bloque.clear();
+                continue;
+            };
+            let cabeza = bloque[..vi].join(" ");
+            let (nombre_en, desc_en) = match cabeza.split_once(". ") {
+                Some((n, d)) => (n.trim().to_string(), d.trim().to_string()),
+                None => (cabeza.trim_end_matches('.').to_string(), String::new()),
+            };
+            let resto = bloque[vi..].join(" ");
+            let resto = resto.trim_start_matches("Values:").trim();
+            let (lista, efecto) = match resto.split_once(". Takes effect") {
+                Some((l, e)) => (l, e),
+                None => (resto.trim_end_matches('.'), ""),
+            };
+            let mut valores = Vec::new();
+            for v in lista.split(", ") {
+                let v = v.trim();
+                // «0 to 30»: todos los enteros del tramo.
+                if let Some((a, b)) = v.split_once(" to ")
+                    && let (Ok(a), Ok(b)) = (a.trim().parse::<i32>(), b.trim().parse::<i32>())
+                {
+                    valores.extend((a..=b).map(|n| n.to_string()));
+                } else if !v.is_empty() {
+                    valores.push(v.to_string());
+                }
+            }
+            out.push(Opcion {
+                seccion: seccion.clone(),
+                key,
+                nombre_en,
+                desc_en,
+                valores,
+                al_reiniciar: efecto.contains("next start"),
+            });
+            bloque.clear();
+        }
+    }
+    out
+}
+
+/// Nombre y ayuda en español de las opciones conocidas; las demás salen con su nombre en inglés.
+pub fn en_espanol(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        "language" => (
+            "Idioma",
+            "Idioma del menú F10, del panel de rendimiento y de los avisos.",
+        ),
+        "resolution" => (
+            "Resolución",
+            "Tamaño de la imagen del juego: su ventana y lo que dibuja.",
+        ),
+        "frame_rate" => (
+            "Límite de FPS (menú F10)",
+            "El de options.ini manda sobre este.",
+        ),
+        "upscaler" => ("Escalado", "Qué agranda la imagen."),
+        "upscaler_mode" => ("Calidad del escalado", "Resolución interna al escalar."),
+        "upscaler_sharpening" => (
+            "Nitidez del escalado",
+            "Enfoque de la imagen escalada: el de FSR con FSR, el de NVIDIA con DLSS.",
+        ),
+        "hud_placement" => (
+            "Posición del HUD",
+            "Experimental: dónde va el radar en pantallas ultrapanorámicas.",
+        ),
+        "hud_scale" => (
+            "Tamaño del HUD",
+            "Experimental: tamaño del radar, anclado abajo a la izquierda.",
+        ),
+        "exposure" => (
+            "Exposición (EV)",
+            "Brillo de la imagen final, de -2 a +2. Se nota al momento.",
+        ),
+        "frame_generation" => (
+            "Generación de fotogramas",
+            "Fotogramas inventados entre los reales. Necesita DLSS, FSR o DittoSR.",
+        ),
+        "frame_generator" => ("Generador de fotogramas", "Quién inventa esos fotogramas."),
+        "reflex" => (
+            "NVIDIA Reflex",
+            "Menos retraso del mando. «Boost» mantiene la tarjeta a tope.",
+        ),
+        "texture_detail" => (
+            "Detalle de texturas",
+            "Texturas 1 o 2 niveles más bajas: cada nivel ahorra unas tres cuartas partes de su VRAM.",
+        ),
+        "nvapi_cvv" => (
+            "VRAM visible por la CPU (NVAPI)",
+            "Para tarjetas NVIDIA con Resizable BAR. Se aplica al reiniciar.",
+        ),
+        "first_person" => (
+            "Primera persona",
+            "Vista desde los ojos del personaje, a pie y conduciendo. También con F7.",
+        ),
+        "scaling_mode" => (
+            "Escala de render del juego",
+            "Resolución propia del juego; con DLSS o FSR se usa la de ellos.",
+        ),
+        "taa" => (
+            "Antialiasing temporal (TAA)",
+            "El TAA del juego: 0 lo apaga, 1 es el del juego.",
+        ),
+        "motion_blur" => (
+            "Desenfoque de movimiento",
+            "El desenfoque de movimiento del juego.",
+        ),
+        "motion_blur_limit" => (
+            "Límite del desenfoque",
+            "Largo máximo de la estela (el del juego es 16).",
+        ),
+        "motion_blur_scale" => (
+            "Fuerza del desenfoque",
+            "Multiplica el largo de la estela (el del juego es 1).",
+        ),
+        "gamma" => ("Gamma", "La gamma de la imagen; el juego usa 15."),
+        "sync_interval" => (
+            "Intervalo de sincronía",
+            "Refrescos de pantalla por fotograma; solo cuenta con el límite de FPS a 0.",
+        ),
+        "desired_fps" => (
+            "FPS deseados",
+            "Un valor que el juego guarda junto al límite; no se le conoce efecto.",
+        ),
+        "directional_shadow_quality" => ("Sombras del sol", "Calidad de las sombras del sol."),
+        "global_illumination_quality" => ("Iluminación global", "Calidad de la luz rebotada."),
+        "graphics_quality_preset" => (
+            "Preset gráfico del juego",
+            "Número de preset del juego; no se le conoce efecto.",
+        ),
+        "lighting_quality" => ("Iluminación", "Calidad de la iluminación."),
+        "local_shadow_quality" => (
+            "Sombras de luces cercanas",
+            "Calidad de las sombras de farolas, faros y demás luces.",
+        ),
+        "mirror_quality" => ("Espejos", "Calidad de los reflejos en espejos."),
+        "particle_quality" => ("Partículas", "Calidad de humo, chispas, polvo…"),
+        "reflection_quality" => ("Reflejos", "Calidad de los reflejos."),
+        "subsurface_scatter_quality" => (
+            "Piel (luz bajo la superficie)",
+            "Calidad de la luz que atraviesa la piel.",
+        ),
+        "tessellation" => ("Teselado", "Detalle geométrico añadido a superficies."),
+        "texture_quality" => ("Calidad de texturas", "Calidad de las texturas del juego."),
+        "volumetrics_quality" => ("Volumétricos", "Calidad de niebla y nubes volumétricas."),
+        "water_quality" => ("Agua", "Calidad del agua."),
+        "async_compute_enabled" => (
+            "Cómputo asíncrono",
+            "Deja al juego usar la cola de cómputo asíncrona.",
+        ),
+        "alpha_transmission" => (
+            "Luz a través de hojas y tela",
+            "Calidad de la luz que atraviesa superficies finas.",
+        ),
+        "bvh_quality" => (
+            "Estructuras de trazado de rayos",
+            "Calidad de las estructuras del trazado de rayos.",
+        ),
+        "damage_models_enabled" => ("Modelos de daños", "Daños de vehículos y objetos."),
+        "decal_quality" => (
+            "Calcomanías",
+            "Calidad de manchas, marcas y carteles pegados.",
+        ),
+        "decoration_texture_shift" => (
+            "Reducción de texturas decorativas",
+            "Cada paso divide su resolución entre 2.",
+        ),
+        "deepsurface_quality" => (
+            "Superficies que se hunden",
+            "Nieve, barro y arena que se deforman.",
+        ),
+        "directional_screen_space_shadow_quality" => (
+            "Sombras del sol en pantalla",
+            "Sombras finas del sol calculadas en pantalla.",
+        ),
+        "fur_display_quality" => ("Pelaje", "Calidad del pelaje."),
+        "grass_lod" => (
+            "Distancia de la hierba",
+            "Hasta dónde se ve la hierba con detalle.",
+        ),
+        "hair_gpu_memory_budget" => ("Memoria para el pelo", "VRAM reservada para el pelo."),
+        "hair_simulation_quality" => ("Simulación del pelo", "Calidad del movimiento del pelo."),
+        "object_detail_distance" => (
+            "Distancia de detalle de objetos",
+            "Hasta dónde se ven los objetos con detalle.",
+        ),
+        "texture_distance_all" => (
+            "Distancia de texturas: todas",
+            "Escala de distancia de todas las texturas.",
+        ),
+        "texture_distance_high_mat" => ("Distancia de texturas: materiales altos", ""),
+        "texture_distance_medium_mat" => ("Distancia de texturas: materiales medios", ""),
+        "texture_distance_low_mat" => ("Distancia de texturas: materiales bajos", ""),
+        "texture_distance_buildings" => ("Distancia de texturas: edificios", ""),
+        "texture_distance_objects" => ("Distancia de texturas: objetos", ""),
+        "texture_distance_hd_models" => ("Distancia de texturas: modelos HD", ""),
+        "texture_distance_lone_hd" => ("Distancia de texturas: HD sueltos", ""),
+        "texture_distance_distant" => ("Distancia de texturas: lejanas", ""),
+        "texture_distance_far_1" => ("Distancia de texturas: lejos 1", ""),
+        "texture_distance_far_2" => ("Distancia de texturas: lejos 2", ""),
+        "texture_distance_far_3" => ("Distancia de texturas: lejos 3", ""),
+        "texture_distance_far_4" => ("Distancia de texturas: lejos 4", ""),
+        "small_cull_threshold" => (
+            "Ocultar objetos pequeños",
+            "Tamaño bajo el que los objetos pequeños dejan de dibujarse.",
+        ),
+        "texture_upgrades_a_frame" => (
+            "Mejoras de textura por fotograma",
+            "Cuántas texturas sube de calidad en cada fotograma.",
+        ),
+        "texture_streaming_quality" => ("Carga de texturas", "Calidad del streaming de texturas."),
+        "lens_flares_screen_res_div_exponent" => (
+            "Resolución de destellos de lente",
+            "Cada paso divide su resolución entre 2.",
+        ),
+        "people_texture_limit" => (
+            "Texturas de personas",
+            "Límite de calidad de las texturas de personas.",
+        ),
+        "people_props_texture_limit" => ("Texturas de accesorios de personas", ""),
+        "pom_quality" => (
+            "Relieve por paralaje (POM)",
+            "Relieve falso en suelos y paredes.",
+        ),
+        "rt_directional_shadows" => (
+            "RT: sombras del sol",
+            "Sombras del sol con trazado de rayos.",
+        ),
+        "rt_local_shadows" => (
+            "RT: sombras de luces cercanas",
+            "Sombras de luces cercanas con trazado de rayos.",
+        ),
+        "rt_lod_light_shadows" => ("RT: sombras de luces lejanas", ""),
+        "rt_dynamic_shadows" => ("RT: sombras dinámicas", ""),
+        "shadow_alpha_shadow_quality" => (
+            "Sombras de hojas y rejas",
+            "Sombras de superficies con transparencia.",
+        ),
+        "shadow_alpha_tinted_shadows" => (
+            "Sombras de color",
+            "Sombras teñidas por cristales de color.",
+        ),
+        "shadow_grass_shadows" => ("Sombras de la hierba", ""),
+        "shadow_long_shadows" => ("Sombras largas", ""),
+        "shadow_particle_shadows" => ("Sombras de partículas", ""),
+        "shadow_soft_shadows" => ("Sombras suaves", ""),
+        "sharpen_intensity" => (
+            "Nitidez del juego",
+            "El enfoque propio del juego (no corre con DLSS/FSR).",
+        ),
+        "ssro_sample_count" => ("Muestras de oclusión en pantalla", ""),
+        "transfer_queues_enabled" => (
+            "Colas de copia",
+            "Deja al juego usar colas de copia aparte.",
+        ),
+        "tree_quality" => ("Árboles", "Calidad de los árboles."),
+        "tree_tessellation_enabled" => ("Teselado de árboles", ""),
+        "imposter_quality" => (
+            "Objetos lejanos simplificados",
+            "Calidad de los «impostores» que sustituyen a lo lejano.",
+        ),
+        "vehicle_lod_bias" => ("Detalle de vehículos", ""),
+        "vehicle_texture_limit" => ("Texturas de vehículos", ""),
+        "vehicle_hd_count" => (
+            "Vehículos en HD",
+            "Cuántos vehículos a la vez en alta calidad.",
+        ),
+        "volumetrics_lighting_quality" => ("Luz volumétrica", ""),
+        "volumetrics_raymarch_resolution_unclamped" => ("Volumétricos a resolución completa", ""),
+        "water_lighting_quality" => ("Luz del agua", ""),
+        "water_reflection_res_x" => ("Reflejo del agua: ancho", ""),
+        "water_reflection_res_y" => ("Reflejo del agua: alto", ""),
+        "water_reflection_ssr" => ("Reflejos del agua en pantalla (SSR)", ""),
+        "water_simulation_quality" => ("Simulación del agua", ""),
+        "water_surface_wave_sim_quality" => ("Olas", ""),
+        "water_tessellation_quality" => ("Teselado del agua", ""),
+        "weapon_texture_limit" => ("Texturas de armas", ""),
+        "world_height_shadow_quality" => ("Sombras del relieve", ""),
+        "map_msaa" => ("Antialiasing del mapa", ""),
+        "vrs_enabled" => ("Sombreado de tasa variable (VRS)", ""),
+        "timecycle_quality" => ("Ciclo del día", "Calidad del cielo y la luz según la hora."),
+        "texture_level_bias" => ("Desplazamiento de nivel de texturas", ""),
+        _ => return None,
+    })
+}
+
+/// El texto en pantalla de un valor del archivo.
+pub fn valor_es(v: &str) -> String {
+    match v {
+        "default" => "Por defecto",
+        "off" => "Apagado",
+        "on" => "Encendido",
+        "low" => "Bajo",
+        "medium" => "Medio",
+        "high" => "Alto",
+        "ultra" => "Ultra",
+        "full" => "Completo",
+        "1 level down" => "1 nivel menos",
+        "2 levels down" => "2 niveles menos",
+        "native" => "Nativa",
+        "ultra quality" => "Ultra calidad",
+        "quality" => "Calidad",
+        "balanced" => "Equilibrado",
+        "performance" => "Rendimiento",
+        "ultra performance" => "Ultra rendimiento",
+        "dlss" => "NVIDIA DLSS",
+        "fsr" => "AMD FSR",
+        "dittosr" => "DittoSR",
+        "ditto" => "DittoSR",
+        "mvfg" => "MVFG",
+        "boost" => "Boost",
+        "centered" => "Centrado",
+        "screen edges" => "En los bordes",
+        "en" => "English",
+        "es" => "Español",
+        "de" => "Deutsch",
+        "fr" => "Français",
+        "pl" => "Polski",
+        "tr" => "Türkçe",
+        "zh-CN" => "中文 (简体)",
+        "zh-TW" => "中文 (繁體)",
+        "pt-BR" => "Português (Brasil)",
+        _ => return v.to_string(),
+    }
+    .to_string()
+}
+
+/// El apartado en pantalla de una opción: las comprobadas por tema; las sin comprobar, por tema también.
+pub fn apartado(o: &Opcion) -> &'static str {
+    let k = o.key.as_str();
+    if o.seccion != "untested" {
+        return match k {
+            "motion_blur"
+            | "motion_blur_limit"
+            | "motion_blur_scale"
+            | "taa"
+            | "scaling_mode"
+            | "upscaler_sharpening"
+            | "exposure"
+            | "gamma" => "Imagen",
+            _ => "Pantalla y otros",
+        };
+    }
+    if k.contains("shadow") {
+        "Sombras"
+    } else if k.contains("water") {
+        "Agua"
+    } else if k.contains("texture")
+        || k.contains("vehicle")
+        || k.contains("people")
+        || k.contains("weapon")
+        || k.contains("decoration")
+    {
+        "Texturas y modelos"
+    } else if k.contains("volumetric")
+        || k.contains("lighting")
+        || k.contains("illumination")
+        || k.contains("bvh")
+        || k.contains("timecycle")
+        || k.contains("lens")
+        || k.contains("reflection")
+        || k.contains("mirror")
+    {
+        "Luz, reflejos y efectos"
+    } else if k.contains("lod")
+        || k.contains("distance")
+        || k.contains("tree")
+        || k.contains("grass")
+        || k.contains("imposter")
+        || k.contains("cull")
+    {
+        "Distancia y vegetación"
+    } else {
+        "Otros"
+    }
+}
+
 /// El `settings.ini` del juego: el primero que haya en `data\*\`.
 pub fn game_settings_path(root: &Path) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(root.join("data"))
@@ -186,19 +627,55 @@ pub struct GameSettings {
     pub options: Ini,
     pub game: Option<Ini>,
     pub values: Vec<String>,
+    /// Las demás opciones del menú F10 (las que no están en `CHOICES`), y su valor en pantalla.
+    pub extra: Vec<Opcion>,
+    pub extra_values: Vec<String>,
 }
 
 impl GameSettings {
     pub fn load(root: &Path) -> Result<GameSettings, String> {
         let options = Ini::load(root.join("options.ini"))?;
         let game = game_settings_path(root).map(Ini::load).transpose()?;
-        let mut s = GameSettings { options, game, values: Vec::new() };
-        s.values = CHOICES.iter().map(|c| s.file(c).and_then(|f| f.get(c.key)).unwrap_or_else(|| "default".into())).collect();
+        let extra: Vec<Opcion> = match &game {
+            Some(g) => opciones(&fs::read_to_string(&g.path).unwrap_or_default())
+                .into_iter()
+                .filter(|o| o.key != "frame_rate" && !CHOICES.iter().any(|c| c.key == o.key))
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut s = GameSettings {
+            options,
+            game,
+            values: Vec::new(),
+            extra,
+            extra_values: Vec::new(),
+        };
+        s.values = CHOICES
+            .iter()
+            .map(|c| {
+                s.file(c)
+                    .and_then(|f| f.get(c.key))
+                    .unwrap_or_else(|| "default".into())
+            })
+            .collect();
+        s.extra_values = s.extra.iter().map(|o| s.guardado(&o.key)).collect();
         Ok(s)
     }
 
+    /// El valor de una opción del F10 en el archivo.
+    pub fn guardado(&self, key: &str) -> String {
+        self.game
+            .as_ref()
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| "default".into())
+    }
+
     fn file(&self, c: &Choice) -> Option<&Ini> {
-        if c.in_options { Some(&self.options) } else { self.game.as_ref() }
+        if c.in_options {
+            Some(&self.options)
+        } else {
+            self.game.as_ref()
+        }
     }
 
     pub fn apply_preset(&mut self, values: &[(&str, &str)]) {
@@ -211,7 +688,15 @@ impl GameSettings {
 
     /// Si lo que hay en pantalla es distinto de lo guardado.
     pub fn dirty(&self) -> bool {
-        CHOICES.iter().zip(&self.values).any(|(c, v)| self.file(c).and_then(|f| f.get(c.key)).as_deref() != Some(v.as_str()))
+        CHOICES
+            .iter()
+            .zip(&self.values)
+            .any(|(c, v)| self.file(c).and_then(|f| f.get(c.key)).as_deref() != Some(v.as_str()))
+            || self
+                .extra
+                .iter()
+                .zip(&self.extra_values)
+                .any(|(o, v)| &self.guardado(&o.key) != v)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -220,6 +705,11 @@ impl GameSettings {
                 self.options.set(c.key, &v);
             } else if let Some(g) = &mut self.game {
                 g.set(c.key, &v);
+            }
+        }
+        if let Some(g) = &mut self.game {
+            for (o, v) in self.extra.iter().zip(&self.extra_values) {
+                g.set(&o.key, v);
             }
         }
         self.options.save()?;
@@ -253,11 +743,60 @@ mod tests {
     }
 
     #[test]
+    fn every_f10_option_is_read_from_its_comments() {
+        let text = "; header\r\n[picture]\r\n\r\n; Exposure (EV). Live brightness offset in EV (-2.0 to +2.0 EV). Works.\r\n; Values: default, -2.0, +0.25, +2.0. Takes effect at once. LARP_EXPOSURE wins over it.\r\nexposure = default\r\n\r\n; Gamma. The picture's gamma, 2.4 at 15 (gamma x 0.0533 + 1.6).\r\n; Values: default, 0 to 3. Takes effect at once.\r\ngamma = 2\r\n\r\n; NVAPI CPU-Visible VRAM (CVV). Opt-in. Off by default; takes effect on next start.\r\n; Values: default, off, on. Takes effect at the next start (host buffers are chosen once). LARP_CVV wins over it.\r\nnvapi_cvv = on\r\n\r\n; Untested.\r\n[untested]\r\n\r\n; Grass detail distance. Distance scale of grass detail.\r\n; Values: default, 0.25, 0.5, 4. Takes effect at once.\r\ngrass_lod = 0.25\r\n";
+        let o = opciones(text);
+        assert_eq!(
+            o.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
+            ["exposure", "gamma", "nvapi_cvv", "grass_lod"]
+        );
+        assert_eq!(o[0].nombre_en, "Exposure (EV)");
+        assert_eq!(o[0].valores, ["default", "-2.0", "+0.25", "+2.0"]);
+        assert_eq!(o[1].valores, ["default", "0", "1", "2", "3"]);
+        assert!(o[2].al_reiniciar && !o[0].al_reiniciar);
+        assert_eq!(o[3].seccion, "untested");
+        assert_eq!(o[3].valores, ["default", "0.25", "0.5", "4"]);
+        assert_eq!(apartado(&o[3]), "Distancia y vegetación");
+    }
+
+    #[test]
+    fn the_real_settings_file_gives_every_option_values() {
+        // El settings.ini de verdad, si está en este PC: cada clave con sus valores.
+        let path = Path::new(r"C:\Users\samue\Proyectos\larp-prueba\data\7952987A\settings.ini");
+        let Ok(text) = fs::read_to_string(path) else {
+            return;
+        };
+        let o = opciones(&text);
+        let claves = text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with(';') && !t.starts_with('[') && t.contains('=')
+            })
+            .count();
+        assert_eq!(o.len(), claves);
+        for x in &o {
+            assert!(x.valores.len() >= 2, "{}", x.key);
+            assert!(
+                en_espanol(&x.key).is_some(),
+                "sin nombre en español: {}",
+                x.key
+            );
+        }
+    }
+
+    #[test]
     fn presets_only_name_known_keys_and_values() {
         for (name, _, values) in PRESETS {
             for (key, value) in *values {
-                let c = CHOICES.iter().find(|c| c.key == *key).unwrap_or_else(|| panic!("{name}: {key}"));
-                assert!(c.options.iter().any(|(v, _)| v == value), "{name}: {key} = {value}");
+                let c = CHOICES
+                    .iter()
+                    .find(|c| c.key == *key)
+                    .unwrap_or_else(|| panic!("{name}: {key}"));
+                assert!(
+                    c.options.iter().any(|(v, _)| v == value),
+                    "{name}: {key} = {value}"
+                );
             }
         }
     }

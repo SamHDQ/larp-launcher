@@ -55,7 +55,11 @@ pub fn larp_running() -> bool {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"larp.exe\""))
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("\"larp.exe\"")
+        })
         .unwrap_or(false)
 }
 
@@ -137,7 +141,12 @@ mod tests {
         .unwrap();
         let cmd = root.join("juego.cmd");
         std::fs::write(&cmd, format!("@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"\r\npause\r\n", ps1.display())).unwrap();
-        let mut child = Command::new("cmd").arg("/c").arg(&cmd).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        let mut child = Command::new("cmd")
+            .arg("/c")
+            .arg(&cmd)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
         for _ in 0..40 {
             if larp_running() {
                 break;
@@ -147,10 +156,16 @@ mod tests {
         assert!(larp_running(), "el falso larp.exe no arrancó");
         detener(&root, Some(&mut child)).unwrap();
         assert!(!larp_running());
-        assert!(child.try_wait().unwrap().is_some(), "la consola sigue abierta");
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "la consola sigue abierta"
+        );
         assert!(!logs.join("play.log.err").exists(), "play.log.err sin unir");
         let log = std::fs::read_to_string(logs.join("play.log")).unwrap();
-        assert!(log.contains("UNIDO"), "launch.ps1 no terminó de guardar el log");
+        assert!(
+            log.contains("UNIDO"),
+            "launch.ps1 no terminó de guardar el log"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

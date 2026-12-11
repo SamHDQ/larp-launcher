@@ -89,10 +89,15 @@ pub fn section(ui: &mut egui::Ui, text: &str) {
 
 /// Un botón de color de acento.
 pub fn primary(text: impl Into<String>, size: f32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).size(size).strong().color(Color32::WHITE))
-        .fill(ACCENT)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(10))
+    egui::Button::new(
+        RichText::new(text.into())
+            .size(size)
+            .strong()
+            .color(Color32::WHITE),
+    )
+    .fill(ACCENT)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(10))
 }
 
 /// Una pastilla de estado (texto corto sobre fondo de color).

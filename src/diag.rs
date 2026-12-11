@@ -134,12 +134,18 @@ fn tiempos_tarjeta(msg: &str) -> Option<(f64, f64, Vec<(String, f64)>)> {
     let frames = num_after(msg, "per frame over ")?;
     let total = num_after(msg, "graphics queue ")?;
     let lista = msg.split_once("the longest stretch in ms): ")?.1;
-    let lista = lista.split_once("; the draws of all pipelines").map_or(lista, |x| x.0);
+    let lista = lista
+        .split_once("; the draws of all pipelines")
+        .map_or(lista, |x| x.0);
     let mut cosas = Vec::new();
     for e in lista.split("; ") {
         // «nombre 1.234 (5.0, 0.567)»
-        let Some((antes, _)) = e.rsplit_once(" (") else { continue };
-        let Some((nombre, ms)) = antes.rsplit_once(' ') else { continue };
+        let Some((antes, _)) = e.rsplit_once(" (") else {
+            continue;
+        };
+        let Some((nombre, ms)) = antes.rsplit_once(' ') else {
+            continue;
+        };
         let Ok(ms) = ms.parse::<f64>() else { continue };
         if !nombre.starts_with("between lists") {
             cosas.push((nombre.to_string(), ms));
@@ -175,7 +181,9 @@ fn strip_ansi(line: &str) -> String {
 fn num_after(line: &str, marker: &str) -> Option<f64> {
     let rest = &line[line.find(marker)? + marker.len()..];
     let rest = rest.trim_start();
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 
@@ -183,7 +191,9 @@ fn num_after(line: &str, marker: &str) -> Option<f64> {
 fn num_before(line: &str, marker: &str) -> Option<f64> {
     let head = &line[..line.find(marker)?];
     let head = head.trim_end();
-    let start = head.rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map_or(0, |i| i + 1);
+    let start = head
+        .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map_or(0, |i| i + 1);
     head[start..].parse().ok()
 }
 
@@ -194,10 +204,13 @@ fn seconds(line: &str) -> Option<f64> {
     }
     let t = line.get(11..19)?;
     let mut parts = t.split(':').map(|p| p.parse::<f64>().ok());
-    let frac: f64 = line.get(19..).and_then(|r| r.strip_prefix('.')).map_or(0.0, |r| {
-        let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
-        format!("0.{d}").parse().unwrap_or(0.0)
-    });
+    let frac: f64 = line
+        .get(19..)
+        .and_then(|r| r.strip_prefix('.'))
+        .map_or(0.0, |r| {
+            let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
+            format!("0.{d}").parse().unwrap_or(0.0)
+        });
     Some(parts.next()?? * 3600.0 + parts.next()?? * 60.0 + parts.next()?? + frac)
 }
 
@@ -210,7 +223,11 @@ fn split_line(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn cut(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// Ajustes de la línea `settings ... options set:` que más influyen en rendimiento e imagen.
@@ -237,14 +254,16 @@ const AJUSTES_CLAVE: &[&str] = &[
 
 /// Una línea periódica (estadísticas), que no cuenta como evento.
 fn periodica(origen: &str, msg: &str) -> bool {
-    matches!(origen, "larp_gpu::host" | "larp_gpu::reflex" | "larp_gpu::shadow" | "larp_gpu::shader_replace")
-        && (msg.contains("fps,")
-            || msg.contains("times between presents")
-            || msg.contains("card memory, the system's count")
-            || msg.contains("Reflex:")
-            || msg.starts_with("memory:")
-            || msg.starts_with("  ")
-            || msg.contains("shader replacements"))
+    matches!(
+        origen,
+        "larp_gpu::host" | "larp_gpu::reflex" | "larp_gpu::shadow" | "larp_gpu::shader_replace"
+    ) && (msg.contains("fps,")
+        || msg.contains("times between presents")
+        || msg.contains("card memory, the system's count")
+        || msg.contains("Reflex:")
+        || msg.starts_with("memory:")
+        || msg.starts_with("  ")
+        || msg.contains("shader replacements"))
         || origen == "larp_gpu::pager" && msg.contains("refusals of")
         || origen == "larp_gpu::frame" && msg.contains("frame interval")
 }
@@ -261,14 +280,22 @@ pub fn parse(text: &str) -> Session {
         let line = strip_ansi(raw);
         let Some(abs) = seconds(&line) else {
             // Cabecera: «clave      valor».
-            let Some((k, v)) = line.split_once("  ") else { continue };
+            let Some((k, v)) = line.split_once("  ") else {
+                continue;
+            };
             let (k, v) = (k.trim().to_string(), v.trim().to_string());
             if k.is_empty() || k.contains(' ') && k != "title dll" && k != "mapped at" {
                 continue;
             }
             if k == "larp" {
                 if let Some(i) = v.find("commit ") {
-                    s.commit = v[i + 7..].split_whitespace().next().unwrap_or("").chars().take(12).collect();
+                    s.commit = v[i + 7..]
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(12)
+                        .collect();
                 }
             }
             if k == "exe" {
@@ -278,7 +305,9 @@ pub fn parse(text: &str) -> Session {
             }
             if k == "settings" && v.contains("options set:") {
                 let list = v.split_once("options set:").map(|x| x.1).unwrap_or("");
-                let (set, fixed) = list.split_once("; fixed by the environment:").unwrap_or((list, ""));
+                let (set, fixed) = list
+                    .split_once("; fixed by the environment:")
+                    .unwrap_or((list, ""));
                 for kv in set.split(", ") {
                     if let Some((a, b)) = kv.trim().split_once('=') {
                         if AJUSTES_CLAVE.contains(&a) {
@@ -296,8 +325,20 @@ pub fn parse(text: &str) -> Session {
                 }
                 continue;
             }
-            if matches!(k.as_str(), "larp" | "exe" | "os" | "cpu" | "memory" | "launch" | "gpu" | "console" | "build" | "nvidia" | "resolution")
-                || k == "settings" && v.starts_with("menu")
+            if matches!(
+                k.as_str(),
+                "larp"
+                    | "exe"
+                    | "os"
+                    | "cpu"
+                    | "memory"
+                    | "launch"
+                    | "gpu"
+                    | "console"
+                    | "build"
+                    | "nvidia"
+                    | "resolution"
+            ) || k == "settings" && v.starts_with("menu")
             {
                 s.info.push((k, cut(&v, 400)));
             }
@@ -306,11 +347,15 @@ pub fn parse(text: &str) -> Session {
         let f = *first.get_or_insert(abs);
         let t = (if abs >= f { abs - f } else { abs + 86400.0 - f }) / 60.0;
         s.minutos = t;
-        let Some((nivel, origen, msg)) = split_line(&line) else { continue };
+        let Some((nivel, origen, msg)) = split_line(&line) else {
+            continue;
+        };
 
         if msg.contains("(LARP_CARD_TIMES), per frame over") {
             // Solo con el juego en marcha: en carga apenas dibuja y bajaría las medias.
-            if let Some((frames, total, cosas)) = tiempos_tarjeta(msg).filter(|_| cur.draws >= 100.0) {
+            if let Some((frames, total, cosas)) =
+                tiempos_tarjeta(msg).filter(|_| cur.draws >= 100.0)
+            {
                 t_frames += frames;
                 t_cola += total * frames;
                 for (nombre, ms) in cosas {
@@ -320,11 +365,17 @@ pub fn parse(text: &str) -> Session {
                 }
             }
         } else if msg.contains("times between presents") {
-            cur = Sample { t, ..Default::default() };
+            cur = Sample {
+                t,
+                ..Default::default()
+            };
             cur.mediana = num_after(msg, "median ").unwrap_or(0.0);
             cur.p99 = num_after(msg, "99th ").unwrap_or(0.0);
             cur.peor = num_after(msg, "longest ").unwrap_or(0.0);
-            cur.ritmo95 = msg.split_once("change from one to the next").and_then(|x| num_after(x.1, "95th percentile ")).unwrap_or(0.0);
+            cur.ritmo95 = msg
+                .split_once("change from one to the next")
+                .and_then(|x| num_after(x.1, "95th percentile "))
+                .unwrap_or(0.0);
         } else if msg.contains(" fps, ") && msg.contains("ms/frame") {
             cur.t = t;
             cur.fps = num_before(msg, " fps,").unwrap_or(0.0);
@@ -373,14 +424,27 @@ pub fn parse(text: &str) -> Session {
         }
         if nivel == "WARN" || nivel == "ERROR" {
             // Agrupados por origen y el principio del mensaje, sin los números.
-            let clave: String = msg.chars().take(70).filter(|c| !c.is_ascii_digit()).collect();
+            let clave: String = msg
+                .chars()
+                .take(70)
+                .filter(|c| !c.is_ascii_digit())
+                .collect();
             avisos
                 .entry((origen.to_string(), clave))
                 .and_modify(|a| a.veces += 1)
-                .or_insert(Aviso { nivel: nivel.into(), origen: origen.into(), texto: cut(msg, 600), veces: 1, primera: t });
+                .or_insert(Aviso {
+                    nivel: nivel.into(),
+                    origen: origen.into(),
+                    texto: cut(msg, 600),
+                    veces: 1,
+                    primera: t,
+                });
         }
         if !periodica(origen, msg) && t > 0.05 {
-            s.eventos.push(Evento { t, texto: cut(&format!("{nivel} {origen}: {msg}"), 300) });
+            s.eventos.push(Evento {
+                t,
+                texto: cut(&format!("{nivel} {origen}: {msg}"), 300),
+            });
         }
     }
     s.avisos = avisos.into_values().collect();
@@ -388,7 +452,11 @@ pub fn parse(text: &str) -> Session {
         s.tarjeta_total = Some(t_cola / t_frames);
         s.tarjeta = tarjeta
             .into_iter()
-            .map(|(nombre, (suma, ms_max))| TiempoTarjeta { nombre, ms: suma / t_frames, ms_max })
+            .map(|(nombre, (suma, ms_max))| TiempoTarjeta {
+                nombre,
+                ms: suma / t_frames,
+                ms_max,
+            })
             .collect();
         s.tarjeta.sort_by(|a, b| b.ms.total_cmp(&a.ms));
     }
@@ -403,8 +471,17 @@ pub fn parse(text: &str) -> Session {
         s.fps_peor = fps.iter().copied().reduce(f64::min);
     }
     s.carga = s.muestras.iter().filter(|m| es_carga(m)).count();
-    s.frame_peor_ms = s.muestras.iter().filter(|m| !es_carga(m)).map(|m| m.peor).reduce(f64::max);
-    s.tirones = s.muestras.iter().filter(|m| m.peor > 100.0 && !es_carga(m)).count();
+    s.frame_peor_ms = s
+        .muestras
+        .iter()
+        .filter(|m| !es_carga(m))
+        .map(|m| m.peor)
+        .reduce(f64::max);
+    s.tirones = s
+        .muestras
+        .iter()
+        .filter(|m| m.peor > 100.0 && !es_carga(m))
+        .count();
     let busy: Vec<f64> = s.muestras.iter().filter_map(|m| m.gpu_busy).collect();
     if !busy.is_empty() {
         s.gpu_media = Some(busy.iter().sum::<f64>() / busy.len() as f64);
@@ -418,15 +495,28 @@ pub fn parse(text: &str) -> Session {
     s.rechazos_total = s.streaming.iter().map(|x| x.rechazos).sum();
 
     // Los peores tirones, con lo que pasaba alrededor.
-    let mut worst: Vec<&Sample> = s.muestras.iter().filter(|m| m.peor > 100.0 && !es_carga(m)).collect();
+    let mut worst: Vec<&Sample> = s
+        .muestras
+        .iter()
+        .filter(|m| m.peor > 100.0 && !es_carga(m))
+        .collect();
     worst.sort_by(|a, b| b.peor.total_cmp(&a.peor));
     s.peores = worst
         .into_iter()
         .take(15)
         .map(|m| Tiron {
             muestra: m.clone(),
-            cerca: s.eventos.iter().filter(|e| (e.t - m.t).abs() * 60.0 <= 6.0).map(|e| e.texto.clone()).take(5).collect(),
-            streaming: s.streaming.iter().any(|x| x.rechazos > 0.0 && m.t <= x.t && m.t >= x.t - x.segundos / 60.0),
+            cerca: s
+                .eventos
+                .iter()
+                .filter(|e| (e.t - m.t).abs() * 60.0 <= 6.0)
+                .map(|e| e.texto.clone())
+                .take(5)
+                .collect(),
+            streaming: s
+                .streaming
+                .iter()
+                .any(|x| x.rechazos > 0.0 && m.t <= x.t && m.t >= x.t - x.segundos / 60.0),
         })
         .collect();
     s.hallazgos = hallazgos(&s);
@@ -434,11 +524,18 @@ pub fn parse(text: &str) -> Session {
 }
 
 fn pct(n: usize, of: usize) -> f64 {
-    if of == 0 { 0.0 } else { n as f64 * 100.0 / of as f64 }
+    if of == 0 {
+        0.0
+    } else {
+        n as f64 * 100.0 / of as f64
+    }
 }
 
 fn ram_total(s: &Session) -> Option<f64> {
-    s.info.iter().find(|(k, _)| k == "memory").and_then(|(_, v)| num_before(v, " MB of RAM"))
+    s.info
+        .iter()
+        .find(|(k, _)| k == "memory")
+        .and_then(|(_, v)| num_before(v, " MB of RAM"))
 }
 
 /// Reglas sobre la partida: qué limita, qué falla y qué se podría tocar.
@@ -450,10 +547,22 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
     }
     let objetivo = s.fps_objetivo.unwrap_or(30.0);
     let fps = s.fps_media.unwrap_or(0.0);
-    let gpu_lleno = s.muestras.iter().filter(|m| m.gpu_busy.is_some_and(|b| b >= 95.0)).count();
+    let gpu_lleno = s
+        .muestras
+        .iter()
+        .filter(|m| m.gpu_busy.is_some_and(|b| b >= 95.0))
+        .count();
     let lentos = s.muestras.iter().filter(|m| m.fps < objetivo * 0.9).count();
-    let lentos_gpu = s.muestras.iter().filter(|m| m.fps < objetivo * 0.9 && m.gpu_busy.is_some_and(|b| b >= 95.0)).count();
-    let lentos_cpu = s.muestras.iter().filter(|m| m.fps < objetivo * 0.9 && m.gpu_busy.is_some_and(|b| b < 75.0)).count();
+    let lentos_gpu = s
+        .muestras
+        .iter()
+        .filter(|m| m.fps < objetivo * 0.9 && m.gpu_busy.is_some_and(|b| b >= 95.0))
+        .count();
+    let lentos_cpu = s
+        .muestras
+        .iter()
+        .filter(|m| m.fps < objetivo * 0.9 && m.gpu_busy.is_some_and(|b| b < 75.0))
+        .count();
 
     if fps >= objetivo * 0.95 {
         out.push(Hallazgo {
@@ -491,12 +600,23 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
 
     // Tirones y su causa probable.
     if s.tirones > 0 {
-        let con_pipelines = s.muestras.iter().filter(|m| m.peor > 100.0 && !es_carga(m) && (m.haciendo > 0.0 || m.sin_pipeline > 0.0)).count();
+        let con_pipelines = s
+            .muestras
+            .iter()
+            .filter(|m| {
+                m.peor > 100.0 && !es_carga(m) && (m.haciendo > 0.0 || m.sin_pipeline > 0.0)
+            })
+            .count();
         let con_streaming = s.peores.iter().filter(|t| t.streaming).count();
         let con_draws = s
             .muestras
             .windows(2)
-            .filter(|w| w[1].peor > 100.0 && !es_carga(&w[1]) && w[0].draws > 0.0 && w[1].draws > w[0].draws * 1.8)
+            .filter(|w| {
+                w[1].peor > 100.0
+                    && !es_carga(&w[1])
+                    && w[0].draws > 0.0
+                    && w[1].draws > w[0].draws * 1.8
+            })
             .count();
         out.push(Hallazgo {
             gravedad: if s.tirones as f64 / s.minutos.max(1.0) > 1.0 { 2 } else { 1 },
@@ -515,7 +635,12 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
             },
         });
     } else {
-        out.push(Hallazgo { gravedad: 0, titulo: "Sin tirones fuertes".into(), detalle: "Ningún fotograma pasó de 100 ms.".into(), idea: String::new() });
+        out.push(Hallazgo {
+            gravedad: 0,
+            titulo: "Sin tirones fuertes".into(),
+            detalle: "Ningún fotograma pasó de 100 ms.".into(),
+            idea: String::new(),
+        });
     }
     let irregular = s.muestras.iter().filter(|m| m.ritmo95 > 10.0).count();
     if pct(irregular, n) > 25.0 {
@@ -529,7 +654,15 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
 
     // VRAM.
     if let (Some(max), Some(budget)) = (s.vram_max_mb, s.vram_presupuesto_mb) {
-        let alto = s.muestras.iter().filter(|m| m.vram.zip(m.vram_presupuesto).is_some_and(|(v, b)| v > b * 0.92)).count();
+        let alto = s
+            .muestras
+            .iter()
+            .filter(|m| {
+                m.vram
+                    .zip(m.vram_presupuesto)
+                    .is_some_and(|(v, b)| v > b * 0.92)
+            })
+            .count();
         if max > budget * 0.92 {
             out.push(Hallazgo {
                 gravedad: if max > budget { 2 } else { 1 },
@@ -556,7 +689,10 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
     // RAM.
     if let Some(max) = s.ram_max_mb {
         let total = ram_total(s).unwrap_or(16384.0);
-        let pausa = s.eventos.iter().any(|e| e.texto.contains("commit headroom"));
+        let pausa = s
+            .eventos
+            .iter()
+            .any(|e| e.texto.contains("commit headroom"));
         if max > total * 0.45 || pausa {
             out.push(Hallazgo {
                 gravedad: if pausa { 2 } else { 1 },
@@ -572,24 +708,45 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
     // Avisos que dicen algo de la build.
     for a in &s.avisos {
         let (titulo, idea) = if a.texto.contains("read a null slot") {
-            ("El juego lee huecos vacíos de la tabla de vistas", "Posible causa de parpadeos o colores raros: larp_gpu::descriptor::host. Comparar con el original y mirar si el juego espera un tamaño de tabla mayor.")
+            (
+                "El juego lee huecos vacíos de la tabla de vistas",
+                "Posible causa de parpadeos o colores raros: larp_gpu::descriptor::host. Comparar con el original y mirar si el juego espera un tamaño de tabla mayor.",
+            )
         } else if a.texto.contains("SDL3.dll") {
-            ("Mandos de PlayStation sin soporte completo", "Falta SDL3.dll en bin: un DualSense/DualShock se ve como mando XInput. Solo importa si juegas con uno.")
+            (
+                "Mandos de PlayStation sin soporte completo",
+                "Falta SDL3.dll en bin: un DualSense/DualShock se ve como mando XInput. Solo importa si juegas con uno.",
+            )
         } else if a.texto.contains("refused") && a.origen.contains("kernel") {
-            ("El juego pidió una DLL de Windows no permitida", "Normalmente inofensivo; anotar si coincide con algún fallo.")
+            (
+                "El juego pidió una DLL de Windows no permitida",
+                "Normalmente inofensivo; anotar si coincide con algún fallo.",
+            )
         } else {
             continue;
         };
-        out.push(Hallazgo { gravedad: 1, titulo: titulo.into(), detalle: cut(&a.texto, 220), idea: idea.into() });
+        out.push(Hallazgo {
+            gravedad: 1,
+            titulo: titulo.into(),
+            detalle: cut(&a.texto, 220),
+            idea: idea.into(),
+        });
     }
     // Cómo terminó.
     if !s.cerrada && !s.final_.is_empty() {
-        out.push(Hallazgo { gravedad: 2, titulo: "La partida no terminó cerrando la ventana".into(), detalle: s.final_.clone(), idea: "Mirar data\\...\\crashes.log y el final del log.".into() });
+        out.push(Hallazgo {
+            gravedad: 2,
+            titulo: "La partida no terminó cerrando la ventana".into(),
+            detalle: s.final_.clone(),
+            idea: "Mirar data\\...\\crashes.log y el final del log.".into(),
+        });
     } else if s.final_.is_empty() {
         out.push(Hallazgo {
             gravedad: 2,
             titulo: "El log se corta sin cierre".into(),
-            detalle: "No aparece el cierre normal del juego: puede ser un cierre forzado o un fallo.".into(),
+            detalle:
+                "No aparece el cierre normal del juego: puede ser un cierre forzado o un fallo."
+                    .into(),
             idea: "Mirar data\\...\\crashes.log y las últimas líneas del log.".into(),
         });
     }
@@ -598,7 +755,13 @@ fn hallazgos(s: &Session) -> Vec<Hallazgo> {
 }
 
 fn fmt_num(v: f64) -> String {
-    if v >= 1e6 { format!("{:.1} millones", v / 1e6) } else if v >= 1e3 { format!("{:.0} mil", v / 1e3) } else { format!("{v:.0}") }
+    if v >= 1e6 {
+        format!("{:.1} millones", v / 1e6)
+    } else if v >= 1e3 {
+        format!("{:.0} mil", v / 1e3)
+    } else {
+        format!("{v:.0}")
+    }
 }
 
 fn mmss(t: f64) -> String {
@@ -620,23 +783,116 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
     w(&mut o, format!("# Diagnóstico de partida · {}", s.fecha));
     w(&mut o, String::new());
     w(&mut o, format!("- Log: `{}`", s.file.display()));
-    w(&mut o, format!("- Versión: {} · commit `{}` · exe SHA-256 `{}`", version.unwrap_or("(no está en Versiones)"), s.commit, cut(&s.exe_sha, 16)));
-    w(&mut o, format!("- Duración: {:.0} min · {} muestras de 5 s ({} de pantalla de carga, con menos de 100 draws: no cuentan para los tirones)", s.minutos, s.muestras.len(), s.carga));
+    w(
+        &mut o,
+        format!(
+            "- Versión: {} · commit `{}` · exe SHA-256 `{}`",
+            version.unwrap_or("(no está en Versiones)"),
+            s.commit,
+            cut(&s.exe_sha, 16)
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "- Duración: {:.0} min · {} muestras de 5 s ({} de pantalla de carga, con menos de 100 draws: no cuentan para los tirones)",
+            s.minutos,
+            s.muestras.len(),
+            s.carga
+        ),
+    );
     w(&mut o, String::new());
     w(&mut o, "## Resumen".into());
     w(&mut o, String::new());
     w(&mut o, "| | Valor | Partida anterior |".into());
     w(&mut o, "|---|---|---|".into());
     let prev = |f: &dyn Fn(&Session) -> String| anterior.map_or("—".into(), f);
-    w(&mut o, format!("| FPS media (objetivo {}) | {:.1} | {} |", opt(s.fps_objetivo, ""), s.fps_media.unwrap_or(0.0), prev(&|p| format!("{:.1}", p.fps_media.unwrap_or(0.0)))));
-    w(&mut o, format!("| Peor tramo de 5 s | {} FPS | {} |", opt(s.fps_peor, ""), prev(&|p| opt(p.fps_peor, " FPS"))));
-    w(&mut o, format!("| Fotograma más lento | {} | {} |", opt(s.frame_peor_ms, " ms"), prev(&|p| opt(p.frame_peor_ms, " ms"))));
-    w(&mut o, format!("| Tramos con tirones (>100 ms) | {} ({:.1}/min) | {} |", s.tirones, s.tirones as f64 / s.minutos.max(1.0), prev(&|p| format!("{} ({:.1}/min)", p.tirones, p.tirones as f64 / p.minutos.max(1.0)))));
-    w(&mut o, format!("| Tarjeta ocupada (media) | {} | {} |", opt(s.gpu_media, " %"), prev(&|p| opt(p.gpu_media, " %"))));
-    w(&mut o, format!("| VRAM máx / presupuesto | {} / {} | {} |", opt(s.vram_max_mb, " MB"), opt(s.vram_presupuesto_mb, " MB"), prev(&|p| opt(p.vram_max_mb, " MB"))));
-    w(&mut o, format!("| RAM del emulador máx / media | {} / {} | {} |", opt(s.ram_max_mb, " MB"), opt(s.ram_media_mb, " MB"), prev(&|p| opt(p.ram_max_mb, " MB"))));
-    w(&mut o, format!("| Rechazos de streaming | {} (presupuesto {}) | {} |", fmt_num(s.rechazos_total), opt(s.stream_presupuesto, " MB"), prev(&|p| fmt_num(p.rechazos_total))));
-    w(&mut o, format!("| Final | {} | |", if s.cerrada { "normal (ventana cerrada)" } else if s.final_.is_empty() { "sin cierre en el log" } else { &s.final_ }));
+    w(
+        &mut o,
+        format!(
+            "| FPS media (objetivo {}) | {:.1} | {} |",
+            opt(s.fps_objetivo, ""),
+            s.fps_media.unwrap_or(0.0),
+            prev(&|p| format!("{:.1}", p.fps_media.unwrap_or(0.0)))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Peor tramo de 5 s | {} FPS | {} |",
+            opt(s.fps_peor, ""),
+            prev(&|p| opt(p.fps_peor, " FPS"))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Fotograma más lento | {} | {} |",
+            opt(s.frame_peor_ms, " ms"),
+            prev(&|p| opt(p.frame_peor_ms, " ms"))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Tramos con tirones (>100 ms) | {} ({:.1}/min) | {} |",
+            s.tirones,
+            s.tirones as f64 / s.minutos.max(1.0),
+            prev(&|p| format!(
+                "{} ({:.1}/min)",
+                p.tirones,
+                p.tirones as f64 / p.minutos.max(1.0)
+            ))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Tarjeta ocupada (media) | {} | {} |",
+            opt(s.gpu_media, " %"),
+            prev(&|p| opt(p.gpu_media, " %"))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| VRAM máx / presupuesto | {} / {} | {} |",
+            opt(s.vram_max_mb, " MB"),
+            opt(s.vram_presupuesto_mb, " MB"),
+            prev(&|p| opt(p.vram_max_mb, " MB"))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| RAM del emulador máx / media | {} / {} | {} |",
+            opt(s.ram_max_mb, " MB"),
+            opt(s.ram_media_mb, " MB"),
+            prev(&|p| opt(p.ram_max_mb, " MB"))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Rechazos de streaming | {} (presupuesto {}) | {} |",
+            fmt_num(s.rechazos_total),
+            opt(s.stream_presupuesto, " MB"),
+            prev(&|p| fmt_num(p.rechazos_total))
+        ),
+    );
+    w(
+        &mut o,
+        format!(
+            "| Final | {} | |",
+            if s.cerrada {
+                "normal (ventana cerrada)"
+            } else if s.final_.is_empty() {
+                "sin cierre en el log"
+            } else {
+                &s.final_
+            }
+        ),
+    );
     w(&mut o, String::new());
     w(&mut o, "## Hallazgos".into());
     w(&mut o, String::new());
@@ -656,7 +912,14 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
     w(&mut o, String::new());
     w(&mut o, "## Ajustes que más pesan".into());
     w(&mut o, String::new());
-    w(&mut o, s.ajustes.iter().map(|(k, v)| format!("`{k}={v}`")).collect::<Vec<_>>().join(" · "));
+    w(
+        &mut o,
+        s.ajustes
+            .iter()
+            .map(|(k, v)| format!("`{k}={v}`"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    );
     w(&mut o, String::new());
     if let Some(total) = s.tarjeta_total {
         w(&mut o, "## Tiempo de la tarjeta por shader".into());
@@ -669,11 +932,28 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
             ),
         );
         w(&mut o, String::new());
-        w(&mut o, "| # | Qué | ms/fotograma | % de la cola | Peor |".into());
+        w(
+            &mut o,
+            "| # | Qué | ms/fotograma | % de la cola | Peor |".into(),
+        );
         w(&mut o, "|---|---|---|---|---|".into());
         for (i, t) in s.tarjeta.iter().take(25).enumerate() {
-            let pct = if total > 0.0 { t.ms / total * 100.0 } else { 0.0 };
-            w(&mut o, format!("| {} | `{}` | {:.2} | {:.1} % | {:.2} |", i + 1, t.nombre.replace('|', "/"), t.ms, pct, t.ms_max));
+            let pct = if total > 0.0 {
+                t.ms / total * 100.0
+            } else {
+                0.0
+            };
+            w(
+                &mut o,
+                format!(
+                    "| {} | `{}` | {:.2} | {:.1} % | {:.2} |",
+                    i + 1,
+                    t.nombre.replace('|', "/"),
+                    t.ms,
+                    pct,
+                    t.ms_max
+                ),
+            );
         }
         w(&mut o, String::new());
     }
@@ -709,7 +989,10 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
             w(&mut o, String::new());
             w(&mut o, "Lo que pasó a menos de 6 s de cada uno:".into());
             for t in con_cerca {
-                w(&mut o, format!("- {} ({:.0} ms):", mmss(t.muestra.t), t.muestra.peor));
+                w(
+                    &mut o,
+                    format!("- {} ({:.0} ms):", mmss(t.muestra.t), t.muestra.peor),
+                );
                 for c in &t.cerca {
                     w(&mut o, format!("  - `{c}`"));
                 }
@@ -720,17 +1003,35 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
     w(&mut o, "## Línea de tiempo por minuto".into());
     w(&mut o, String::new());
     w(&mut o, "| Min | FPS media | FPS peor | Más lento | p99 | Tarjeta | Draws | Preparar | VRAM | Compartida | RAM | Rechazos streaming |".into());
-    w(&mut o, "|---|---|---|---|---|---|---|---|---|---|---|---|".into());
+    w(
+        &mut o,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|".into(),
+    );
     let mins = s.minutos.ceil() as usize;
     for minute in 0..mins {
-        let ms: Vec<&Sample> = s.muestras.iter().filter(|m| m.t >= minute as f64 && m.t < minute as f64 + 1.0).collect();
+        let ms: Vec<&Sample> = s
+            .muestras
+            .iter()
+            .filter(|m| m.t >= minute as f64 && m.t < minute as f64 + 1.0)
+            .collect();
         if ms.is_empty() {
             continue;
         }
-        let avg = |f: &dyn Fn(&Sample) -> f64| ms.iter().map(|m| f(m)).sum::<f64>() / ms.len() as f64;
+        let avg =
+            |f: &dyn Fn(&Sample) -> f64| ms.iter().map(|m| f(m)).sum::<f64>() / ms.len() as f64;
         let max = |f: &dyn Fn(&Sample) -> f64| ms.iter().map(|m| f(m)).fold(0.0, f64::max);
-        let ram = s.memoria.iter().filter(|m| m.0 < minute as f64 + 1.0).last().map(|m| m.1);
-        let rech: f64 = s.streaming.iter().filter(|x| x.t >= minute as f64 && x.t < minute as f64 + 1.0).map(|x| x.rechazos).sum();
+        let ram = s
+            .memoria
+            .iter()
+            .filter(|m| m.0 < minute as f64 + 1.0)
+            .last()
+            .map(|m| m.1);
+        let rech: f64 = s
+            .streaming
+            .iter()
+            .filter(|x| x.t >= minute as f64 && x.t < minute as f64 + 1.0)
+            .map(|x| x.rechazos)
+            .sum();
         w(
             &mut o,
             format!(
@@ -745,18 +1046,40 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
                 max(&|m| m.vram.unwrap_or(0.0)),
                 max(&|m| m.compartida.unwrap_or(0.0)),
                 opt(ram, " MB"),
-                if rech > 0.0 { fmt_num(rech) } else { "0".into() }
+                if rech > 0.0 {
+                    fmt_num(rech)
+                } else {
+                    "0".into()
+                }
             ),
         );
     }
     w(&mut o, String::new());
     if !s.streaming.is_empty() {
-        w(&mut o, "## Streaming de texturas (cada línea del pager)".into());
+        w(
+            &mut o,
+            "## Streaming de texturas (cada línea del pager)".into(),
+        );
         w(&mut o, String::new());
-        w(&mut o, "| Momento | Tramo | Rechazos | MB pedidos y rechazados | En uso / presupuesto |".into());
+        w(
+            &mut o,
+            "| Momento | Tramo | Rechazos | MB pedidos y rechazados | En uso / presupuesto |"
+                .into(),
+        );
         w(&mut o, "|---|---|---|---|---|".into());
         for x in &s.streaming {
-            w(&mut o, format!("| {} | {:.0} s | {} | {:.0} MB | {:.0} / {:.0} MB |", mmss(x.t), x.segundos, fmt_num(x.rechazos), x.mb, x.en_uso, x.presupuesto));
+            w(
+                &mut o,
+                format!(
+                    "| {} | {:.0} s | {} | {:.0} MB | {:.0} / {:.0} MB |",
+                    mmss(x.t),
+                    x.segundos,
+                    fmt_num(x.rechazos),
+                    x.mb,
+                    x.en_uso,
+                    x.presupuesto
+                ),
+            );
         }
         w(&mut o, String::new());
     }
@@ -766,7 +1089,17 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
         w(&mut o, "Ninguno.".into());
     }
     for a in &s.avisos {
-        w(&mut o, format!("- **{}** `{}` ×{} (primero en {}): {}", a.nivel, a.origen, a.veces, mmss(a.primera), a.texto));
+        w(
+            &mut o,
+            format!(
+                "- **{}** `{}` ×{} (primero en {}): {}",
+                a.nivel,
+                a.origen,
+                a.veces,
+                mmss(a.primera),
+                a.texto
+            ),
+        );
     }
     w(&mut o, String::new());
     w(&mut o, "## Eventos (líneas no periódicas)".into());
@@ -775,7 +1108,10 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
         w(&mut o, format!("- {} `{}`", mmss(e.t), e.texto));
     }
     if s.eventos.len() > 120 {
-        w(&mut o, format!("- … y {} más en el log", s.eventos.len() - 120));
+        w(
+            &mut o,
+            format!("- … y {} más en el log", s.eventos.len() - 120),
+        );
     }
     o
 }
@@ -783,17 +1119,28 @@ pub fn informe(s: &Session, version: Option<&str>, anterior: Option<&Session>) -
 /// La partida con la que comparar la `i`: la siguiente más antigua en la que se jugó de verdad
 /// (no la que se quedó casi toda en el menú o en una pantalla de carga, que sale perfecta).
 pub fn anterior(sessions: &[Session], i: usize) -> Option<&Session> {
-    sessions.iter().skip(i + 1).find(|s| s.carga * 2 < s.muestras.len())
+    sessions
+        .iter()
+        .skip(i + 1)
+        .find(|s| s.carga * 2 < s.muestras.len())
 }
 
 /// Escribe el informe de cada partida en `logs\diagnostico\` y el de la última también como
 /// `ULTIMO.md`. Devuelve la ruta de cada informe, en el orden de `sessions`.
-pub fn write_reports(root: &Path, sessions: &[Session], version_of: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+pub fn write_reports(
+    root: &Path,
+    sessions: &[Session],
+    version_of: &dyn Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
     let dir = root.join("logs").join("diagnostico");
     let _ = fs::create_dir_all(&dir);
     let mut out = Vec::new();
     for (i, s) in sessions.iter().enumerate() {
-        let name = s.file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = s
+            .file
+            .file_stem()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let stamp = s.fecha.replace(['/', ':', ' '], "-");
         let path = dir.join(format!("informe_{stamp}_{name}.md"));
         let text = informe(s, version_of(&s.exe_sha).as_deref(), anterior(sessions, i));
@@ -824,7 +1171,9 @@ pub fn sessions(root: &Path) -> Vec<Session> {
     let mut out = Vec::new();
     let mut seen_sizes = Vec::new();
     for (time, path) in files {
-        let Ok(mut bytes) = fs::read(&path) else { continue };
+        let Ok(mut bytes) = fs::read(&path) else {
+            continue;
+        };
         // Una partida cortada deja lo del emulador en play.log.err, sin unir todavía a play.log.
         if path.file_name().is_some_and(|n| n == "play.log") {
             if let Ok(err) = fs::read(logs.join("play.log.err")) {
@@ -840,7 +1189,9 @@ pub fn sessions(root: &Path) -> Vec<Session> {
         if s.minutos < 1.0 || s.fps_media.is_none() {
             continue;
         }
-        s.fecha = chrono::DateTime::<chrono::Local>::from(time).format("%d/%m %H:%M").to_string();
+        s.fecha = chrono::DateTime::<chrono::Local>::from(time)
+            .format("%d/%m %H:%M")
+            .to_string();
         s.file = path;
         out.push(s);
     }
@@ -888,16 +1239,30 @@ settings       C:\\x\\settings.ini: 89 of 103 options set: language=es, frame_ra
         assert_eq!(s.stream_presupuesto, Some(3000.0));
         assert_eq!(s.rechazos_total, 6000.0);
         let m = &s.muestras[0];
-        assert_eq!((m.draws, m.haciendo, m.gpu_busy, m.ritmo95), (3067.0, 2.0, Some(99.0), 7.2));
+        assert_eq!(
+            (m.draws, m.haciendo, m.gpu_busy, m.ritmo95),
+            (3067.0, 2.0, Some(99.0), 7.2)
+        );
         assert_eq!(s.muestras[1].gpu_busy, Some(50.0));
-        assert!(s.ajustes.contains(&("frame_rate".into(), "30 (por el lanzador)".into())));
-        assert!(s.ajustes.contains(&("upscaler_mode".into(), "ultra quality".into())));
+        assert!(
+            s.ajustes
+                .contains(&("frame_rate".into(), "30 (por el lanzador)".into()))
+        );
+        assert!(
+            s.ajustes
+                .contains(&("upscaler_mode".into(), "ultra quality".into()))
+        );
         assert_eq!(s.avisos.len(), 1);
         assert_eq!(s.final_, "title: ending (suspended)");
         assert!(!s.cerrada);
         let closed = parse(&LOG.replace("12:03:00.5Z  INFO larp_hle::modules::lifecycle: title: ending", "12:03:00.4Z  INFO larp_hle::modules::lifecycle: title: constraining then suspending (window closed)\n2026-12-10T12:03:00.5Z  INFO larp_hle::modules::lifecycle: title: ending"));
         assert!(closed.cerrada);
-        assert!(!closed.hallazgos.iter().any(|h| h.titulo.contains("no terminó")));
+        assert!(
+            !closed
+                .hallazgos
+                .iter()
+                .any(|h| h.titulo.contains("no terminó"))
+        );
     }
 
     #[test]
@@ -906,10 +1271,23 @@ settings       C:\\x\\settings.ini: 89 of 103 options set: language=es, frame_ra
         let titles: Vec<&str> = s.hallazgos.iter().map(|h| h.titulo.as_str()).collect();
         assert!(titles.iter().any(|t| t.contains("tirones")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("Streaming")), "{titles:?}");
-        assert!(titles.iter().any(|t| t.contains("huecos vacíos")), "{titles:?}");
-        assert!(titles.iter().any(|t| t.contains("no terminó")), "{titles:?}");
+        assert!(
+            titles.iter().any(|t| t.contains("huecos vacíos")),
+            "{titles:?}"
+        );
+        assert!(
+            titles.iter().any(|t| t.contains("no terminó")),
+            "{titles:?}"
+        );
         let md = informe(&s, Some("prueba"), None);
-        for part in ["## Hallazgos", "## Peores tirones", "## Línea de tiempo por minuto", "## Avisos", "| 0 |", "read a null slot"] {
+        for part in [
+            "## Hallazgos",
+            "## Peores tirones",
+            "## Línea de tiempo por minuto",
+            "## Avisos",
+            "| 0 |",
+            "read a null slot",
+        ] {
             assert!(md.contains(part), "falta {part}");
         }
     }
@@ -931,17 +1309,25 @@ settings       C:\\x\\settings.ini: 89 of 103 options set: language=es, frame_ra
     #[test]
     fn card_times_give_the_heaviest_shaders() {
         let fps = "2026-12-10T12:00:05.1Z  INFO larp_gpu::host: 20.0 fps, 50.0 ms/frame (0.6 ms preparing), 3000 draws/frame; the card about 98% busy\n";
-        let times = |a: f64, b: f64| format!(
-            "2026-12-10T12:00:05.2Z  INFO larp_gpu::cardzones: the card's time by what ran (LARP_CARD_TIMES), per frame over 100 frames: graphics queue 48.00 ms in 300 kinds, compute queue 0.00 ms in 0 kinds, 0.0 marks not taken (list full); the heaviest as ms a frame (stretches a frame, the longest stretch in ms): compute 191ecaed66eea3b1 {a:.3} (3.0, 4.100); between lists 5.000 (40.0, 1.000); draws: vertex aa + pixel bb {b:.3} (12.0, 0.900); the draws of all pipelines by their last stage's program (the pixel program where there is one), the heaviest thirty of 2 as ms a frame: pixel bb 3.000\n"
-        );
+        let times = |a: f64, b: f64| {
+            format!(
+                "2026-12-10T12:00:05.2Z  INFO larp_gpu::cardzones: the card's time by what ran (LARP_CARD_TIMES), per frame over 100 frames: graphics queue 48.00 ms in 300 kinds, compute queue 0.00 ms in 0 kinds, 0.0 marks not taken (list full); the heaviest as ms a frame (stretches a frame, the longest stretch in ms): compute 191ecaed66eea3b1 {a:.3} (3.0, 4.100); between lists 5.000 (40.0, 1.000); draws: vertex aa + pixel bb {b:.3} (12.0, 0.900); the draws of all pipelines by their last stage's program (the pixel program where there is one), the heaviest thirty of 2 as ms a frame: pixel bb 3.000\n"
+            )
+        };
         let log = format!("{LOG}{fps}{}{fps}{}", times(10.0, 3.0), times(6.0, 5.0));
         let s = parse(&log);
         assert_eq!(s.tarjeta_total, Some(48.0));
         let names: Vec<&str> = s.tarjeta.iter().map(|t| t.nombre.as_str()).collect();
-        assert_eq!(names, ["compute 191ecaed66eea3b1", "draws: vertex aa + pixel bb"]);
+        assert_eq!(
+            names,
+            ["compute 191ecaed66eea3b1", "draws: vertex aa + pixel bb"]
+        );
         assert!((s.tarjeta[0].ms - 8.0).abs() < 1e-9 && s.tarjeta[0].ms_max == 10.0);
         assert!((s.tarjeta[1].ms - 4.0).abs() < 1e-9);
         let texto = informe(&s, None, None);
-        assert!(texto.contains("## Tiempo de la tarjeta por shader") && texto.contains("`compute 191ecaed66eea3b1` | 8.00 | 16.7 %"));
+        assert!(
+            texto.contains("## Tiempo de la tarjeta por shader")
+                && texto.contains("`compute 191ecaed66eea3b1` | 8.00 | 16.7 %")
+        );
     }
 }

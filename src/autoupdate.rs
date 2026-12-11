@@ -15,8 +15,15 @@ pub enum Msg {
 
 /// `v0.8.0` → (0, 8, 0); lo que no se entienda cuenta como 0.
 pub fn numeros(v: &str) -> (u32, u32, u32) {
-    let mut it = v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0));
-    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    let mut it = v
+        .trim_start_matches('v')
+        .split(['.', '-'])
+        .map(|p| p.parse().unwrap_or(0));
+    (
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+    )
 }
 
 /// Si la etiqueta `tag` es más nueva que esta versión.
@@ -61,11 +68,18 @@ fn instalar(r: &Release) -> Result<String, String> {
     oficial::curl(&r.sums_url, &sums)?;
     let text = std::fs::read_to_string(&sums).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&sums);
-    let want = oficial::sum_for(&text, "LarpLauncher.exe").ok_or("la versión no trae la huella de LarpLauncher.exe")?;
+    let want = oficial::sum_for(&text, "LarpLauncher.exe")
+        .ok_or("la versión no trae la huella de LarpLauncher.exe")?;
     oficial::curl(&r.zip_url, &nuevo)?;
-    if versions::sha256(&nuevo).map_err(|e| e.to_string())?.to_uppercase() != want {
+    if versions::sha256(&nuevo)
+        .map_err(|e| e.to_string())?
+        .to_uppercase()
+        != want
+    {
         let _ = std::fs::remove_file(&nuevo);
-        return Err("la huella de la descarga no coincide con la publicada; no se actualiza".into());
+        return Err(
+            "la huella de la descarga no coincide con la publicada; no se actualiza".into(),
+        );
     }
     let viejo = me.with_extension("old");
     let _ = std::fs::remove_file(&viejo);
@@ -80,7 +94,10 @@ fn instalar(r: &Release) -> Result<String, String> {
 /// Abre el launcher (ya actualizado) de nuevo, en la misma página de ajustes.
 pub fn reiniciar() {
     if let Ok(me) = std::env::current_exe() {
-        let _ = std::process::Command::new(&me).arg("--pagina=general").current_dir(me.parent().unwrap_or(&me)).spawn();
+        let _ = std::process::Command::new(&me)
+            .arg("--pagina=general")
+            .current_dir(me.parent().unwrap_or(&me))
+            .spawn();
     }
 }
 
