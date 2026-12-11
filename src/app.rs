@@ -34,6 +34,9 @@ struct Config {
     /// Actualizar solo el propio launcher (SamHDQ/larp-launcher).
     #[serde(default = "si")]
     auto_launcher: bool,
+    /// Si el menú muestra desplegadas las versiones guardadas.
+    #[serde(default = "si")]
+    menu_versiones: bool,
     /// Carpetas elegidas en Ajustes generales (también las leen versions.rs y los scripts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carpeta_versiones: Option<String>,
@@ -74,6 +77,7 @@ impl Default for Config {
             auto_oficial: true,
             auto_mia: true,
             auto_launcher: true,
+            menu_versiones: true,
             carpeta_versiones: None,
             carpeta_cache: None,
         }
@@ -99,7 +103,10 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.3";
+/// Cuántas versiones guardadas (además de la activa) muestra el menú; el resto, en «Ver todas».
+const MENU_VERSIONES: usize = 4;
+
+pub const LAUNCHER_VERSION: &str = "v0.8.4";
 
 pub struct App {
     root: PathBuf,
@@ -390,25 +397,88 @@ impl App {
 
     // ---------------------------------------------------------------- menú lateral
 
-    /// Un botón del menú; `sub` lo sangra como sub-apartado.
-    fn nav(&mut self, ui: &mut egui::Ui, page: Page, icon: &str, name: &str, sub: bool) {
-        let selected = self.page == page;
-        let label = if sub { format!("   └ {name}") } else { format!("{icon}   {name}") };
-        let text = RichText::new(label).size(if sub { 14.0 } else { 15.0 }).color(if selected { Color32::WHITE } else { MUTED });
-        let button = egui::Button::new(text)
-            .fill(if selected { theme::ACCENT_DIM } else { Color32::TRANSPARENT })
-            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
-            .corner_radius(CornerRadius::same(8))
-            .truncate()
-            .min_size(egui::vec2(ui.available_width(), if sub { 26.0 } else { 32.0 }));
-        if ui.add(button).on_hover_text(name).clicked() {
+    /// Una fila del menú: icono en su columna, texto recortado si no cabe y, a la derecha, una
+    /// etiqueta opcional (🆕, ⏳, EN USO…). `alto` 32 para apartados, 28 para versiones.
+    fn nav_row(ui: &mut egui::Ui, selected: bool, icon: &str, text: &str, badge: Option<(&str, Color32)>, alto: f32) -> egui::Response {
+        let w = ui.available_width();
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, alto), egui::Sense::click());
+        let r = r.on_hover_text(text);
+        let p = ui.painter_at(rect);
+        let hover = r.hovered() && !selected;
+        if selected {
+            p.rect(rect, CornerRadius::same(8), theme::ACCENT_DIM, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        } else if hover {
+            p.rect_filled(rect, CornerRadius::same(8), theme::CARD);
+        }
+        let color = if selected { Color32::WHITE } else if hover { theme::TEXT } else { MUTED };
+        let size = if alto >= 30.0 { 15.0 } else { 14.0 };
+        let mut x = rect.left() + 10.0;
+        if !icon.is_empty() {
+            p.text(egui::pos2(x + 9.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(size), color);
+            x += 28.0;
+        }
+        let mut right = rect.right() - 8.0;
+        if let Some((b, bc)) = badge {
+            let g = p.layout_no_wrap(b.to_string(), egui::FontId::proportional(10.5), bc);
+            let bw = g.size().x + 12.0;
+            let br = egui::Rect::from_center_size(egui::pos2(right - bw / 2.0, rect.center().y), egui::vec2(bw, 17.0));
+            p.rect_filled(br, CornerRadius::same(8), bc.gamma_multiply(0.16));
+            p.galley(br.center() - g.size() / 2.0, g, bc);
+            right = br.left() - 6.0;
+        }
+        let max = (right - x).max(10.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), egui::FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping { max_width: max, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+        r
+    }
+
+    /// La versión activa en el menú: una tarjeta con «EN USO» encima del nombre.
+    fn version_activa(&self, ui: &mut egui::Ui, selected: bool, name: &str) -> egui::Response {
+        let w = ui.available_width();
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 44.0), egui::Sense::click());
+        let r = r.on_hover_text(name);
+        let p = ui.painter_at(rect);
+        let (fill, stroke) = if selected {
+            (theme::ACCENT_DIM, Stroke::new(1.0, ACCENT))
+        } else if r.hovered() {
+            (theme::CARD_HI, Stroke::new(1.0, GOOD.gamma_multiply(0.5)))
+        } else {
+            (theme::CARD, Stroke::new(1.0, GOOD.gamma_multiply(0.35)))
+        };
+        p.rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
+        p.circle_filled(egui::pos2(rect.left() + 17.0, rect.top() + 14.0), 3.5, GOOD);
+        p.text(egui::pos2(rect.left() + 28.0, rect.top() + 14.0), egui::Align2::LEFT_CENTER, "EN USO", egui::FontId::proportional(10.5), GOOD);
+        let color = if selected { Color32::WHITE } else { theme::TEXT };
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(14.5), color);
+        job.wrap = egui::text::TextWrapping { max_width: w - 22.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(egui::pos2(rect.left() + 11.0, rect.top() + 23.0), g, color);
+        r
+    }
+
+    /// Un apartado del menú.
+    fn nav(&mut self, ui: &mut egui::Ui, page: Page, icon: &str, name: &str, badge: Option<(&str, Color32)>) {
+        if Self::nav_row(ui, self.page == page, icon, name, badge, 32.0).clicked() {
             self.open_page(page);
         }
     }
 
+    /// Cabecera de sección: texto pequeño y una línea fina hasta el borde.
     fn group(ui: &mut egui::Ui, text: &str) {
-        ui.add_space(6.0);
-        ui.label(RichText::new(text).size(11.5).color(MUTED).strong());
+        ui.add_space(9.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let r = ui.label(RichText::new(text).size(11.0).color(MUTED).strong());
+            let y = r.rect.center().y;
+            let x0 = r.rect.right() + 8.0;
+            let x1 = ui.max_rect().right() - 4.0;
+            if x1 > x0 {
+                ui.painter().hline(x0..=x1, y, Stroke::new(1.0, LINE));
+            }
+        });
+        ui.add_space(2.0);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -426,34 +496,68 @@ impl App {
 
     fn sidebar_nav(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
-        self.nav(ui, Page::Inicio, "🏠", "Inicio", false);
-        self.nav(ui, Page::Notas, "📰", "Notas de la versión", false);
-        Self::group(ui, "LANZAR");
+        self.nav(ui, Page::Inicio, "🏠", "Inicio", None);
+        self.nav(ui, Page::Notas, "📰", "Notas de la versión", None);
+
+        Self::group(ui, "JUGAR");
         for (i, icon) in [(0, "⭐"), (1, "🛠")] {
-            let c = &self.canales[i];
-            let mark = if c.progress.is_some() { "  ⏳" } else if self.canal_nueva(i) { "  🆕" } else { "" };
-            let label = format!("{icon} {}{mark}", c.titulo());
-            self.nav(ui, Page::Canal(i), "", &label, true);
+            let badge = if self.canales[i].progress.is_some() {
+                Some(("⏳", WARN))
+            } else if self.canal_nueva(i) {
+                Some(("NUEVA", GOOD))
+            } else {
+                None
+            };
+            let titulo = self.canales[i].titulo().to_string();
+            self.nav(ui, Page::Canal(i), icon, &titulo, badge);
         }
-        let names: Vec<(String, bool)> = self
-            .versions
-            .iter()
-            .map(|v| (v.info.nombre.clone(), self.active_hash.as_deref() == Some(v.info.sha256.as_str())))
-            .collect();
-        for (i, (name, active)) in names.iter().enumerate() {
-            let label = if *active { format!("● {name}") } else { name.clone() };
-            self.nav(ui, Page::Lanzar(i), "", &label, true);
+
+        // Versiones guardadas: la activa siempre a la vista; las demás, las más recientes primero.
+        let activa = self.versions.iter().position(|v| self.active_hash.as_deref() == Some(v.info.sha256.as_str()));
+        let mut otras: Vec<usize> = (0..self.versions.len()).filter(|&i| Some(i) != activa).collect();
+        otras.sort_by(|&a, &b| self.versions[b].info.fecha.cmp(&self.versions[a].info.fecha));
+        Self::group(ui, "VERSIONES");
+        if let Some(i) = activa {
+            let name = self.versions[i].info.nombre.clone();
+            if self.version_activa(ui, self.page == Page::Lanzar(i), &name).clicked() {
+                self.open_page(Page::Lanzar(i));
+            }
+            ui.add_space(2.0);
         }
-        self.nav(ui, Page::Anadir, "", "➕ Añadir build", true);
-        self.nav(ui, Page::Versiones, "🗂", "Todas las versiones", false);
+        let abiertas = self.config.menu_versiones;
+        let flecha = if abiertas { "▾" } else { "▸" };
+        let texto = format!("Guardadas ({})", otras.len());
+        if Self::nav_row(ui, false, flecha, &texto, None, 26.0).clicked() {
+            self.config.menu_versiones = !abiertas;
+            self.save_config();
+        }
+        if abiertas {
+            for &i in otras.iter().take(MENU_VERSIONES) {
+                let name = self.versions[i].info.nombre.clone();
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        if Self::nav_row(ui, self.page == Page::Lanzar(i), "·", &name, None, 26.0).clicked() {
+                            self.open_page(Page::Lanzar(i));
+                        }
+                    });
+                });
+            }
+        }
+        let total = self.versions.len();
+        self.nav(ui, Page::Versiones, "🗂", &format!("Ver todas ({total})"), None);
+        self.nav(ui, Page::Anadir, "➕", "Añadir build", None);
+
         Self::group(ui, "TU JUEGO");
-        self.nav(ui, Page::Partidas, "💾", "Partidas", false);
-        self.nav(ui, Page::Ajustes, "⚙", "Ajustes del juego", false);
-        self.nav(ui, Page::Mods, "🧩", "Mods", false);
-        self.nav(ui, Page::Carpetas, "📁", "Carpetas", false);
+        self.nav(ui, Page::Partidas, "💾", "Partidas", None);
+        self.nav(ui, Page::Ajustes, "⚙", "Ajustes del juego", None);
+        self.nav(ui, Page::Mods, "🧩", "Mods", None);
+        self.nav(ui, Page::Carpetas, "📁", "Carpetas", None);
+
         Self::group(ui, "AVANZADO");
-        self.nav(ui, Page::Build, "🔧", "Build propia", false);
-        self.nav(ui, Page::Diagnostico, "📊", "Diagnóstico", false);
+        self.nav(ui, Page::Build, "🔧", "Build propia", None);
+        self.nav(ui, Page::Diagnostico, "📊", "Diagnóstico", None);
+        ui.add_space(6.0);
     }
 
     fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
@@ -1128,6 +1232,13 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.4",
+                &[
+                    "Menú lateral reorganizado: secciones Jugar, Versiones, Tu juego y Avanzado con su separador; etiquetas a la derecha (NUEVA, ⏳).",
+                    "La versión en uso, destacada en una tarjeta; las guardadas, plegables y con las 4 más recientes (el resto en «Ver todas»). Se recuerda si las dejas plegadas.",
+                    "Menú más ancho: los nombres de las versiones ya no se cortan tanto.",
+                ],
+            ),            (
                 "v0.8.3",
                 &[
                     "Diagnóstico: con LARP_CARD_TIMES=1 en user.env, el informe dice qué shaders se llevan el tiempo de la tarjeta («Tiempo de la tarjeta por shader»).",
@@ -2352,7 +2463,7 @@ impl eframe::App for App {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
         egui::Panel::left("menu")
-            .exact_size(220.0)
+            .exact_size(250.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(Margin::symmetric(12, 0)))
             .show(ui, |ui| self.sidebar(ui));
