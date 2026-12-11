@@ -38,6 +38,8 @@ pub fn start(root: &Path, consola: Consola) -> Result<Child, String> {
     if !script.is_file() {
         return Err(format!("no encuentro {}", script.display()));
     }
+    // Una copia de las partidas en cada partida; si falla, se juega igual.
+    let _ = crate::saves::copia_al_jugar(root);
     Command::new("cmd")
         .arg("/c")
         .arg(&script)

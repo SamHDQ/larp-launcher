@@ -107,7 +107,7 @@ enum Page {
     General,
 }
 
-pub const LAUNCHER_VERSION: &str = "v0.8.7";
+pub const LAUNCHER_VERSION: &str = "v0.8.8";
 
 pub struct App {
     root: PathBuf,
@@ -138,6 +138,9 @@ pub struct App {
     build: Option<build::Info>,
     build_rx: Option<mpsc::Receiver<build::Info>>,
     backups: Option<Vec<saves::Backup>>,
+    /// Copias marcadas en Partidas, y si se está confirmando mandarlas a la papelera.
+    sel_copias: std::collections::HashSet<PathBuf>,
+    confirm_papelera: bool,
     confirm_restore: Option<PathBuf>,
     add_path: String,
     add_name: String,
@@ -232,6 +235,8 @@ impl App {
             buscar_build: String::new(),
             // `--buscar=texto` (para capturas): rellena el buscador de Ajustes del juego.
             pc_rx: None,
+            sel_copias: Default::default(),
+            confirm_papelera: false,
             pc: None,
             buscar_ajuste: std::env::args()
                 .find_map(|a| a.strip_prefix("--buscar=").map(String::from))
@@ -2059,6 +2064,14 @@ impl App {
         ui.add_space(10.0);
         let notes: &[(&str, &[&str])] = &[
             (
+                "v0.8.8",
+                &[
+                    "Copia de las partidas automática cada vez que pulsas Jugar: se guardan las 10 últimas y una por día de la última semana.",
+                    "Las copias, agrupadas por días (Hoy, Ayer, martes 8 de diciembre…) con su hora y por qué se hicieron; marca una, un día entero o varias y mándalas a la papelera de Windows.",
+                    "Restaurar es más seguro: copia primero la copia de seguridad aparte y solo entonces cambia las carpetas; si algo falla, tus partidas siguen como estaban.",
+                ],
+            ),
+            (
                 "v0.8.7",
                 &[
                     "Nueva página «Tu PC»: detecta procesador, gráfica (con su VRAM y driver), memoria RAM, el disco donde está el juego y la pantalla, sin contar pantallas virtuales.",
@@ -3268,57 +3281,227 @@ impl App {
         });
         ui.add_space(10.0);
         let backups = self.backups.clone().unwrap_or_default();
+        self.sel_copias
+            .retain(|d| backups.iter().any(|b| &b.dir == d));
+        if self.sel_copias.is_empty() {
+            self.confirm_papelera = false;
+        }
+        let mut restore = None;
+        let mut papelera = false;
+        let total: u64 = backups.iter().map(|b| b.bytes).sum();
         theme::card(ui, |ui| {
-            theme::section(ui, "Copias de seguridad");
+            ui.horizontal(|ui| {
+                theme::section(ui, &format!("Copias de seguridad ({})", backups.len()));
+                ui.label(
+                    RichText::new(format!("{:.1} MB", total as f64 / 1_048_576.0))
+                        .size(12.5)
+                        .color(MUTED),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let n = self.sel_copias.len();
+                    if n > 0 {
+                        if self.confirm_papelera {
+                            if ui.button("Cancelar").clicked() {
+                                self.confirm_papelera = false;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("¿Seguro? Mandar {n} a la papelera"))
+                                            .color(theme::TEXT),
+                                    )
+                                    .fill(theme::BAD.gamma_multiply(0.55)),
+                                )
+                                .clicked()
+                            {
+                                papelera = true;
+                            }
+                        } else {
+                            if ui.button("Quitar selección").clicked() {
+                                self.sel_copias.clear();
+                            }
+                            if ui
+                                .button(
+                                    RichText::new(format!("🗑  Enviar a la papelera ({n})"))
+                                        .color(BAD),
+                                )
+                                .clicked()
+                            {
+                                self.confirm_papelera = true;
+                            }
+                        }
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("Se hace una copia sola cada vez que pulsas Jugar (se guardan las 10 últimas y una por día de la última semana), y otra al cambiar de build. Marca las que quieras quitar: van a la papelera de Windows, de donde puedes recuperarlas.")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
             if backups.is_empty() {
                 ui.label(RichText::new("Aún no hay copias.").color(MUTED));
             }
-            let mut restore = None;
+            // Por días, de más nuevo a más viejo (la lista ya viene así).
+            let hoy = chrono::Local::now().date_naive();
+            let mut dias: Vec<(Option<chrono::NaiveDate>, Vec<&saves::Backup>)> = Vec::new();
             for b in &backups {
+                match dias.last_mut() {
+                    Some((f, v)) if *f == b.fecha => v.push(b),
+                    _ => dias.push((b.fecha, vec![b])),
+                }
+            }
+            for (fecha, copias) in &dias {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&b.nombre).strong());
+                    let todas = copias.iter().all(|b| self.sel_copias.contains(&b.dir));
+                    let mut marcar = todas;
+                    if ui
+                        .checkbox(&mut marcar, "")
+                        .on_hover_text("Marcar todas las de este día")
+                        .changed()
+                    {
+                        for b in copias {
+                            if marcar {
+                                self.sel_copias.insert(b.dir.clone());
+                            } else {
+                                self.sel_copias.remove(&b.dir);
+                            }
+                        }
+                    }
+                    let titulo = saves::dia_texto(*fecha, hoy);
+                    let titulo = if titulo == "Hoy" || titulo == "Ayer" {
+                        titulo
+                    } else {
+                        let mut c = titulo.chars();
+                        c.next()
+                            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                            .unwrap_or_default()
+                    };
+                    ui.label(RichText::new(titulo).size(16.0).strong());
                     ui.label(
                         RichText::new(format!(
-                            "{} archivos · {:.0} KB",
-                            b.archivos,
-                            b.bytes as f64 / 1024.0
+                            "· {} {}",
+                            copias.len(),
+                            if copias.len() == 1 { "copia" } else { "copias" }
                         ))
                         .color(MUTED),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.confirm_restore.as_ref() == Some(&b.dir) {
-                            if ui
-                                .button(RichText::new("¿Seguro? Restaurar").color(WARN))
-                                .clicked()
-                            {
-                                restore = Some(b.clone());
-                            }
-                        } else if ui
-                            .add_enabled(!self.running, egui::Button::new("Restaurar"))
-                            .clicked()
-                        {
-                            self.confirm_restore = Some(b.dir.clone());
-                        }
-                    });
                 });
-            }
-            if let Some(b) = restore {
-                self.confirm_restore = None;
-                match saves::restore(&self.root, &b) {
-                    Ok(()) => self.messages.push((
-                        true,
-                        format!(
-                            "Restaurada «{}». Tus partidas de antes quedaron en una copia nueva.",
-                            b.nombre
-                        ),
-                    )),
-                    Err(e) => self.messages.push((false, e)),
+                let (r, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .hline(r.x_range(), r.center().y, Stroke::new(1.0, LINE));
+                for b in copias {
+                    let marcada = self.sel_copias.contains(&b.dir);
+                    let fila = egui::Frame::new()
+                        .fill(if marcada {
+                            theme::ACCENT_DIM.gamma_multiply(0.6)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let mut m = marcada;
+                                if ui.checkbox(&mut m, "").changed() {
+                                    if m {
+                                        self.sel_copias.insert(b.dir.clone());
+                                    } else {
+                                        self.sel_copias.remove(&b.dir);
+                                    }
+                                }
+                                ui.add_sized(
+                                    [46.0, 20.0],
+                                    egui::Label::new(RichText::new(&b.hora).strong()),
+                                );
+                                let color = match b.motivo.as_str() {
+                                    "al-jugar" => ACCENT,
+                                    "manual" => GOOD,
+                                    "antes-de-restaurar" => WARN,
+                                    _ => MUTED,
+                                };
+                                theme::chip(ui, &saves::motivo_texto(&b.motivo), color);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} archivos · {:.0} KB",
+                                        b.archivos,
+                                        b.bytes as f64 / 1024.0
+                                    ))
+                                    .size(12.5)
+                                    .color(MUTED),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if self.confirm_restore.as_ref() == Some(&b.dir) {
+                                            if ui.button("Cancelar").clicked() {
+                                                self.confirm_restore = None;
+                                            }
+                                            if ui
+                                                .button(
+                                                    RichText::new("¿Seguro? Restaurar").color(WARN),
+                                                )
+                                                .clicked()
+                                            {
+                                                restore = Some((*b).clone());
+                                            }
+                                        } else if ui
+                                            .add_enabled(
+                                                !self.running,
+                                                egui::Button::new("↺  Restaurar"),
+                                            )
+                                            .on_disabled_hover_text(
+                                                "Cierra el juego para restaurar",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.confirm_restore = Some(b.dir.clone());
+                                        }
+                                        if ui
+                                            .button("📁")
+                                            .on_hover_text("Abrir la carpeta de esta copia")
+                                            .clicked()
+                                        {
+                                            play::open_folder(&b.dir);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    let _ = fila;
                 }
-                self.backups = None;
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.label(RichText::new("Restaurar guarda primero tus partidas actuales en otra copia, por si te arrepientes.").size(12.5).color(MUTED));
         });
+        if let Some(b) = restore {
+            self.confirm_restore = None;
+            match saves::restore(&self.root, &b) {
+                Ok(()) => self.messages.push((
+                    true,
+                    format!("Restaurada la copia de las {} ({}). Tus partidas de antes quedaron en una copia nueva.", b.hora, saves::motivo_texto(&b.motivo)),
+                )),
+                Err(e) => self.messages.push((false, e)),
+            }
+            self.backups = None;
+        }
+        if papelera {
+            let dirs: Vec<PathBuf> = self.sel_copias.iter().cloned().collect();
+            match saves::a_papelera(&dirs) {
+                Ok(()) => self.messages.push((
+                    true,
+                    format!("{} copias enviadas a la papelera.", dirs.len()),
+                )),
+                Err(e) => self.messages.push((false, e)),
+            }
+            self.sel_copias.clear();
+            self.confirm_papelera = false;
+            self.backups = None;
+        }
     }
 
     // ---------------------------------------------------------------- Mods
