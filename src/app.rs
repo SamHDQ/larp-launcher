@@ -813,7 +813,13 @@ impl App {
                 }
             }
             if jugar {
-                match play::start(&self.root, self.config.consola) {
+                match {
+                    // Una copia de las partidas en cada partida; si falla, se juega igual.
+                    if !play::larp_running() {
+                        let _ = saves::copia_al_jugar(&self.root);
+                    }
+                    play::start(&self.root, self.config.consola)
+                } {
                     Ok(child) => {
                         self.poner_child(child);
                         self.say(
@@ -2663,7 +2669,13 @@ impl App {
     }
 
     fn start_game(&mut self) {
-        match play::start(&self.root, self.config.consola) {
+        match {
+            // Una copia de las partidas en cada partida; si falla, se juega igual.
+            if !play::larp_running() {
+                let _ = saves::copia_al_jugar(&self.root);
+            }
+            play::start(&self.root, self.config.consola)
+        } {
             Ok(child) => {
                 self.poner_child(child);
                 self.say(
